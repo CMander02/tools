@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         聚合媒体下载
 // @namespace    https://github.com/CMander02/tools
-// @version      1.3.2
+// @version      1.4.1
 // @description  下载 X、B 站动态、小红书和 Pixiv 的媒体。支持 Pixiv 小说、分站目录、命名模板和图片元数据。
 //
 // @homepageURL  https://github.com/CMander02/tools/tree/main/tampermonkey
@@ -42,6 +42,7 @@
 // @connect      xiaohongshu.com
 // @connect      xhslink.com
 // @connect      pximg.net
+// @connect      *
 // ==/UserScript==
 
 // 使用「Chrome 下载目录」时，在 Tampermonkey 管理面板的「设置 → 下载 BETA」配置下载模式和文件扩展名白名单。
@@ -70,6 +71,11 @@
   const QUOTE = '[data-testid="quoteTweet"],[role="link"][tabindex],a[href*="/status/"]';
   const BUTTON = 'xmd-download';
   const SETTINGS = site === 'x' ? 'settings-v1' : 'settings-v1:' + site;
+  const REMOTE_SETTINGS = 'webdav-settings-v1';
+  const REMOTE_DEVICE = 'webdav-device-v1';
+  const remoteDefaults = { endpoint: '', username: '', password: '' };
+  const mediaHosts = ['x.com', 'twitter.com', 't.co', 'pbs.twimg.com', 'video.twimg.com', 'cdn.syndication.twimg.com',
+    'hdslb.com', 'bilibili.com', 'b23.tv', 'xhscdn.com', 'xiaohongshu.com', 'xhslink.com', 'pximg.net'];
   const BILI_DOWNLOAD_REQUEST = 'bili-download-request:';
   const BILI_DIRECTORY_SETTINGS = '#xmd-directory-settings';
   const MAX_CACHE = 1200;
@@ -77,6 +83,9 @@
   const active = new Set();
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
+  const encodeText = encoder.encode.bind(encoder);
+  const encodeBase64 = btoa.bind(window);
+  const bytesToString = String.fromCharCode;
 
   const defaultMetadata = {
     platform: '%platform%',
@@ -117,7 +126,9 @@
 
   const defaults = {
     destination: site === 'pixiv' && typeof page.showDirectoryPicker === 'function' ? 'directory' : 'browser',
-    folder: { x: '', bili: 'Bilibili', xhs: '小红书', pixiv: 'Pixiv' }[site], saveAs: false, conflict: 'uniquify',
+    folder: { x: '', bili: 'Bilibili', xhs: '小红书', pixiv: 'Pixiv' }[site], directoryFolder: '',
+    remoteFolder: '%platform%/%postid%',
+    saveAs: false, conflict: 'uniquify',
     photo: true, video: true, gif: true, live: true, videoJson: false, original: true, quality: 'best',
     novel: true, novelFormat: 'epub',
     quoteDepth: 3, attribution: 'source', lookup: true, button: 'media',
@@ -372,6 +383,10 @@
   }
 
   function request(url, responseType, timeout = 20000, headers) {
+    const host = asUrl(url)?.hostname;
+    if (!host || !mediaHosts.some(domain => host === domain || host.endsWith('.' + domain))) {
+      return Promise.reject(new Error('媒体地址不在脚本支持的域名内'));
+    }
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
         method: 'GET', url, responseType, timeout, anonymous: true, headers,
@@ -582,7 +597,7 @@
 
   const fields = {
     ext: '扩展名（不带点）', filename: '保存的文件名（仅供元数据模板使用）', medianame: '平台提供的媒体文件名（不带扩展名）',
-    platform: '平台名称', pairedphoto: '实况视频对应的静态图片序号',
+    platform: '平台名称', device: '本机设备名（远程上传时可用）', pairedphoto: '实况视频对应的静态图片序号',
     assetindex: '图片或实况的图片序号，其他视频使用同类型序号',
     mediaid: '媒体 ID', type: '媒体类型',
     index: '同类型序号', total: '同类型总数', index2: '补零后的同类型序号',
@@ -671,7 +686,7 @@
     }
     return {
       ext: source.ext, medianame: (post.platform && item.id) || new URL(source.url).pathname.split('/').at(-1).replace(/\.[^.]+$/, ''),
-      platform: siteNames[post.platform || 'x'], pairedphoto: item.pairedPhoto || '',
+      platform: siteNames[post.platform || 'x'], device: settings.remote?.device, pairedphoto: item.pairedPhoto || '',
       assetindex: item.pairedPhoto || item.photoNumber || index,
       mediaid: item.id, type: item.kind, index, total: siblings.length, index2: String(index).padStart(2, '0'),
       photoindex: item.kind === 'photo' ? item.photoNumber || index : '', photototal: photoCount,
@@ -715,7 +730,7 @@
   }
 
   function filePath(values, settings) {
-    const template = settings.destination === 'directory' ? '' : settings.folder;
+    const template = { directory: settings.directoryFolder, remote: settings.remoteFolder }[settings.destination] ?? settings.folder;
     const folder = template.split('/').filter(Boolean).map(part => safePart(render(part, values, settings.missing, true), 100))
       .filter(Boolean).join('/');
     const output = render(settings.filename, values, settings.missing, true);
@@ -1081,7 +1096,105 @@
     return navigator.locks ? navigator.locks.request('media-downloader:directory', write) : write();
   }
 
+  function remoteConfig({ endpoint, username, password, device }) {
+    let url;
+    try { url = new URL(endpoint.trim()); } catch {
+      throw new Error('请填写 WebDAV 目录的完整地址');
+    }
+    if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && url.hostname === 'localhost')) ||
+        url.username || url.password || url.search || url.hash) {
+      throw new Error('请使用 HTTPS WebDAV 目录地址，并在单独的字段中填写账号和密码');
+    }
+    username = username.trim();
+    if (username.includes(':') || (!username && password)) throw new Error('请填写有效的 WebDAV 用户名');
+    device = device.trim();
+    if (!device) throw new Error('请填写本机设备名');
+    url.pathname = url.pathname.replace(/\/+$/, '') + '/';
+    const headers = username ? {
+      Authorization: 'Basic ' + encodeBase64(bytesToString(...encodeText(username + ':' + password))),
+    } : {};
+    return { url: url.href, headers, device, folders: new Set() };
+  }
+
+  function configuredWebdav(device = GM_getValue(REMOTE_DEVICE, '')) {
+    return remoteConfig({ ...remoteDefaults, ...GM_getValue(REMOTE_SETTINGS, {}), device });
+  }
+
+  function webdavUrl(config, path) {
+    return config.url + path.split('/').map(part => encodeURIComponent(part.toWellFormed())).join('/');
+  }
+
+  function webdav(config, method, path = '', headers = {}, data) {
+    const url = webdavUrl(config, path);
+    return new Promise((resolve, reject) => {
+      const connectionError = new Error('无法连接 WebDAV。请检查地址、网络和 Tampermonkey 的访问权限');
+      let request;
+      const timer = setTimeout(() => {
+        request?.abort();
+        reject(new Error('WebDAV 请求超时'));
+      }, data ? 300000 : 20000);
+      try {
+        request = GM_xmlhttpRequest({
+          method, url, data, headers: { ...config.headers, ...headers }, anonymous: true, redirect: 'error',
+          onload: response => { clearTimeout(timer); resolve(response.status); },
+          onerror: () => {
+            clearTimeout(timer);
+            reject(connectionError);
+          },
+        });
+      } catch {
+        clearTimeout(timer);
+        reject(connectionError);
+      }
+    });
+  }
+
+  function webdavError(action, status) {
+    const reason = status === 401 ? '请核对用户名和密码' : status === 403 ? '请检查目录权限' :
+      status === 404 ? '请核对远程目录地址' : status === 409 ? '请确认远程上级目录已存在' :
+      status === 413 ? '文件超过服务器允许的大小' : '';
+    return new Error(action + '失败（HTTP ' + status + '）' + (reason ? '。' + reason : ''));
+  }
+
+  async function checkWebdav(config, folder = '') {
+    const status = await webdav(config, 'PROPFIND', folder, { Depth: '0' });
+    if (status !== 207) throw webdavError('检查 WebDAV 目录', status);
+  }
+
+  async function saveRemoteFile(payload, path, config, exactPath = false) {
+    const parts = path.split('/');
+    const filename = parts.pop();
+    let folder = '';
+    for (const part of parts) {
+      folder += part + '/';
+      if (config.folders.has(folder)) continue;
+      const status = await webdav(config, 'MKCOL', folder);
+      if (status === 405) await checkWebdav(config, folder);
+      else if (status !== 201) throw webdavError('创建远程子文件夹', status);
+      config.folders.add(folder);
+    }
+    const blob = typeof payload === 'string' ? await request(payload, 'blob', 300000) : payload;
+    const staging = folder + '.upload-' + crypto.randomUUID() + '.part';
+    const dot = filename.lastIndexOf('.');
+    try {
+      const sent = await webdav(config, 'PUT', staging, { 'Content-Type': blob.type || 'application/octet-stream' }, blob);
+      if (sent !== 201 && sent !== 204) throw webdavError('上传文件', sent);
+      for (let index = 1; index <= 1000; index++) {
+        const name = index === 1 ? filename : filename.slice(0, dot) + ' (' + index + ')' + filename.slice(dot);
+        const target = folder + name;
+        const status = await webdav(config, 'MOVE', staging, { Destination: webdavUrl(config, target), Overwrite: 'F' });
+        if (status === 201 || status === 204) return { state: 'saved', path: target };
+        if (status !== 412 || exactPath) throw webdavError('保存远程文件', status);
+      }
+      throw new Error('远程文件重名次数超过上限');
+    } catch (error) {
+      await webdav(config, 'DELETE', staging).catch(() => {});
+      throw error;
+    }
+  }
+
   async function saveFile(payload, path, settings, handle) {
+    if (settings.destination === 'remote') return saveRemoteFile(payload, path, settings.remote);
     if (handle) return writeFile(handle, payload, path, settings.conflict);
     if (GM_info.downloadMode === 'browser') {
       return { state: await gmDownload(payload, path, settings), path };
@@ -1113,6 +1226,14 @@
 
   const metadataBlob = metadata => new Blob([JSON.stringify(metadata, null, 2) + '\n'], { type: 'application/json' });
 
+  function saveMetadata(metadata, path, settings, handle) {
+    if (settings.destination === 'remote') {
+      const remoteMetadata = { ...metadata, filename: filenameOf(path), device_name: settings.remote.device };
+      return saveRemoteFile(metadataBlob(remoteMetadata), path + '.json', settings.remote, true);
+    }
+    return saveFile(metadataBlob(metadata), path + '.json', settings, handle);
+  }
+
   async function saveMedia(job, outer, settings, handle, paths) {
     const { post, layer, item, position } = job;
     if (item.kind === 'novel') return savePixivNovel(post, settings, handle);
@@ -1138,12 +1259,12 @@
       metadataNotice = values.filename + ' 的 XMP 已改存 JSON（' + output.reason + '）';
     }
     const media = await saveFile(payload, path, settings, handle);
-    if (sidecar) {
+    if (sidecar || settings.destination === 'remote') {
       values.filename = filenameOf(media.path);
-      const metadata = renderMetadata(values, settings);
+      const metadata = sidecar ? renderMetadata(values, settings) : {};
       if (item.ugoira) metadata.frames = item.ugoira;
       try {
-        await saveFile(metadataBlob(metadata), media.path + '.json', settings, handle);
+        await saveMetadata(metadata, media.path, settings, handle);
       } catch (error) {
         metadataNotice = values.filename + ' 的 JSON 元数据保存失败（' + error.message + '）';
       }
@@ -1188,6 +1309,26 @@
       '.xmd-dialog button[type=submit]{background:#0866a9;color:white;border-color:transparent;font-weight:700}',
       '.xmd-dialog footer{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}',
       '.xmd-dialog [hidden]{display:none!important}',
+      '.xmd-settings{width:min(900px,calc(100vw - 28px));max-height:calc(100dvh - 28px);overflow:hidden}',
+      '.xmd-dialog.xmd-settings form{display:flex;flex-direction:column;max-height:calc(100dvh - 91px);padding:0}',
+      '.xmd-settings-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;padding:16px 20px;overflow:auto;scrollbar-gutter:stable}',
+      '.xmd-settings fieldset{border-color:#dce3ea;padding:10px 12px}',
+      '.xmd-settings fieldset fieldset{margin:8px 0;padding:6px 9px}',
+      '.xmd-settings.xmd-dark fieldset,.xmd-settings.xmd-dark footer{border-color:#536471}',
+      '.xmd-settings label{margin:9px 0}',
+      '.xmd-settings label:has(input[type=checkbox]){display:flex;align-items:center;justify-content:space-between;flex-direction:row-reverse;gap:10px}',
+      '.xmd-settings input[type=checkbox]{appearance:none;position:relative;flex:none;width:34px;height:20px;border:1px solid #8899a6;border-radius:12px;background:#708290;cursor:pointer}',
+      '.xmd-settings input[type=checkbox]::after{content:"";position:absolute;inset:2px auto auto 2px;width:14px;height:14px;border-radius:50%;background:white}',
+      '.xmd-settings input[type=checkbox]:checked{background:#0866a9;border-color:#0866a9}',
+      '.xmd-settings input[type=checkbox]:checked::after{transform:translateX(14px)}',
+      '.xmd-settings .xmd-template-parts{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0 10px}',
+      '.xmd-settings .xmd-template-parts button{font-size:12px;padding:2px 7px}',
+      '.xmd-settings small{overflow-wrap:anywhere;white-space:pre-wrap}',
+      '.xmd-settings footer{border-top:1px solid #dce3ea;padding:12px 20px;align-items:center}',
+      '.xmd-settings footer .xmd-reset{margin-inline-end:auto}',
+      '.xmd-settings footer [role=alert]{flex:0 0 100%;color:#b42318}',
+      '.xmd-settings.xmd-dark footer [role=alert]{color:#ffb4a9}',
+      '@media(max-width:650px){.xmd-settings .xmd-settings-body{grid-template-columns:minmax(0,1fr);gap:0;padding:12px}.xmd-settings footer{padding:9px 12px}}',
       '.xmd-dialog dl{display:grid;grid-template-columns:max-content 1fr;gap:3px 9px}',
       '.xmd-dialog dd{margin:0}.xmd-dialog summary,.xmd-toast summary{cursor:pointer}',
       '.xmd-toast{position:fixed;z-index:2147483647;right:16px;bottom:16px;max-width:min(430px,calc(100vw - 32px));max-height:46vh;overflow:auto;padding:12px 14px;box-shadow:0 3px 16px #0003;overflow-wrap:anywhere}',
@@ -1311,9 +1452,12 @@
     return directoryRestore;
   }
 
-  async function pickDirectory() {
+  function chooseDirectory() {
     if (typeof page.showDirectoryPicker !== 'function') throw new Error('当前浏览器不支持本地文件夹选择');
-    const handle = await page.showDirectoryPicker({ id: 'media-downloader', mode: 'readwrite', startIn: 'downloads' });
+    return page.showDirectoryPicker({ id: 'media-downloader', mode: 'readwrite', startIn: 'downloads' });
+  }
+
+  async function rememberDirectory(handle) {
     directory = handle;
     try {
       await directoryRecord('readwrite', handle);
@@ -1327,7 +1471,7 @@
   async function selectedDirectory(settings) {
     if (settings.destination !== 'directory') return null;
     if (!directory) await restoreDirectory();
-    if (!directory) return pickDirectory();
+    if (!directory) return rememberDirectory(await chooseDirectory());
     const handle = directory;
     const permission = { mode: 'readwrite' };
     if (await handle.queryPermission(permission) !== 'granted' && await handle.requestPermission(permission) !== 'granted') {
@@ -1355,6 +1499,15 @@
       notify('子文件夹需要 Tampermonkey 的浏览器 API 下载模式',
         [browserDownloadHelp, '也可在脚本设置中改用手动选择本地文件夹。']);
       return;
+    }
+    const remote = settings.destination === 'remote';
+    if (remote) {
+      try {
+        settings = { ...settings, remote: configuredWebdav() };
+      } catch (error) {
+        notify('上传未开始', [error.message]);
+        return;
+      }
     }
     active.add(id);
     button.disabled = true;
@@ -1390,12 +1543,12 @@
         }
       }
       const parts = [];
-      if (saved) parts.push('已保存 ' + saved + ' 项媒体');
+      if (saved) parts.push((remote ? '已上传 ' : '已保存 ') + saved + ' 项媒体');
       if (requested) parts.push('已提交 ' + requested + ' 项，请查看 Chrome 下载记录');
       if (failures) parts.push(failures + ' 项失败');
       if (settings.feedback || warnings.length) notify(parts.join('，'), warnings);
     }).catch(error => {
-      if (error.name !== 'AbortError') notify('下载未开始', [error.message]);
+      if (error.name !== 'AbortError') notify(remote ? '上传未开始' : '下载未开始', [error.message]);
     }).finally(() => {
       active.delete(id);
       button.disabled = false;
@@ -1491,12 +1644,18 @@
   function openSettings() {
     if (settingsDialog?.open) return;
     ensureStyles();
-    const settings = options();
+    const settings = { ...options(), device: GM_getValue(REMOTE_DEVICE, '') };
+    let pickedDirectory;
     const dialog = element('dialog');
-    dialog.className = 'xmd-dialog' + (darkMode() ? ' xmd-dark' : '');
+    dialog.className = 'xmd-dialog xmd-settings' + (darkMode() ? ' xmd-dark' : '');
     dialog.setAttribute('aria-labelledby', 'xmd-settings-title');
     const form = element('form');
-    form.append(element('small', '有效修改会自动保存。'));
+    form.noValidate = true;
+    const body = element('div');
+    body.className = 'xmd-settings-body';
+    const left = element('div');
+    const right = element('div');
+    body.append(left, right);
     const heading = element('h2', menu);
     heading.id = 'xmd-settings-title';
     const header = element('header');
@@ -1539,13 +1698,16 @@
       return input;
     }
 
-    const locationGroup = optionGroup(form, '保存位置');
+    const locationGroup = optionGroup(left, '保存位置');
     const destination = field(locationGroup, 'destination', '下载方式', 'select', [
-      ['browser', 'Chrome 下载目录'], ['directory', '手动选择本地文件夹'],
+      ['browser', 'Chrome 下载目录'], ['directory', '手动选择本地文件夹'], ['remote', '上传到 WebDAV'],
     ]);
     const folder = field(locationGroup, 'folder', 'Chrome 子文件夹模板（相对于 Chrome 下载目录）');
     folder.placeholder = site === 'x' ? 'X/%handle%' : defaults.folder + '/%author%';
     folder.maxLength = 320;
+    const directoryFolder = field(locationGroup, 'directoryFolder', '本地子文件夹模板（相对于所选文件夹）');
+    directoryFolder.placeholder = folder.placeholder;
+    directoryFolder.maxLength = 320;
     field(locationGroup, 'saveAs', '每个文件下载时询问保存位置', 'checkbox');
     const conflict = field(locationGroup, 'conflict', '文件名重复时', 'select', [
       ['uniquify', '自动追加序号'], ['overwrite', '覆盖已有文件'], ['prompt', '由 Chrome 询问'],
@@ -1560,21 +1722,51 @@
     const pick = element('button', embeddedDirectoryBlocked ? '在独立页面选择本地文件夹…' : '选择本地文件夹…');
     pick.type = 'button';
     const chosen = element('small');
+    const remote = optionGroup(locationGroup, '远程服务器');
+    const remoteFolder = field(remote, 'remoteFolder', '远程子文件夹模板');
+    remoteFolder.placeholder = defaults.remoteFolder;
+    remoteFolder.maxLength = 320;
+    const device = field(remote, 'device', '本机设备名（各站点共用）');
+    device.placeholder = '例如 desktop-windows';
+    device.maxLength = 80;
+    const check = element('button', '检查连接');
+    check.type = 'button';
+    const connection = element('small');
+    connection.setAttribute('role', 'status');
+    check.addEventListener('click', async () => {
+      check.disabled = true;
+      connection.textContent = '正在连接…';
+      try {
+        await checkWebdav(configuredWebdav(device.value));
+        connection.textContent = '远程目录可以访问。上传时会检查写入权限。';
+      } catch (error) {
+        connection.textContent = error.message;
+      } finally {
+        check.disabled = false;
+      }
+    });
+    remote.append(check, connection);
     const updateDirectory = () => {
       const custom = destination.value === 'directory';
-      folder.disabled = custom;
-      controls.folder.label.hidden = custom;
-      controls.saveAs.label.hidden = custom;
-      downloadMode.hidden = custom;
+      const uploading = destination.value === 'remote';
+      const browser = destination.value === 'browser';
+      controls.folder.label.hidden = !browser;
+      controls.directoryFolder.label.hidden = !custom;
+      controls.saveAs.label.hidden = downloadMode.hidden = !browser;
       pick.hidden = chosen.hidden = !custom;
+      remote.hidden = !uploading;
+      controls.conflict.label.hidden = uploading;
       conflict.querySelector('option[value="prompt"]').disabled = custom;
       if (custom && conflict.value === 'prompt') conflict.value = 'uniquify';
       chosen.textContent = embeddedDirectoryBlocked ? '在独立动态页面使用本地文件夹。'
+        : pickedDirectory ? '待保存 ' + pickedDirectory.name
         : directory ? '当前已选 ' + directory.name + (directorySaveFailed ? '（仅本页可用）' : '')
         : '尚未选择文件夹。点击下载时会提示选择。';
       locationHelp.textContent = custom
-        ? '文件直接保存到所选文件夹。浏览器按站点记住文件夹，并在需要时再次询问文件夹权限。' +
-          (site === 'pixiv' ? ' 首次请选择要用于保存作品和小说的 Pixiv 文件夹。' : '')
+        ? '选择一个现有的上级文件夹。子文件夹路径用 / 分隔，下载时会自动创建缺少的子文件夹。留空则直接保存到所选文件夹。' +
+          '浏览器按站点记住所选文件夹，并在需要时再次询问写入权限。'
+        : uploading
+        ? '上传时自动创建子文件夹，重名时追加序号。每个媒体文件旁都会保存包含设备名的 JSON。'
         : '子文件夹路径用 / 分隔。Chrome/X 表示「Chrome 下载目录/Chrome/X」。请在 chrome://settings/downloads 核对 Chrome 下载目录，避免重复填写已有的目录层级。留空则直接使用 Chrome 下载目录。' +
           (site === 'pixiv' ? ' 如果 Chrome 将文件存到了根目录并改成随机文件名，请改用手动选择本地文件夹。' : '');
     };
@@ -1585,7 +1777,7 @@
         return;
       }
       try {
-        await pickDirectory();
+        pickedDirectory = await chooseDirectory();
         updateDirectory();
         refreshPreview();
       } catch (error) {
@@ -1595,7 +1787,7 @@
     locationGroup.append(downloadMode, pick, chosen);
     updateDirectory();
 
-    const media = optionGroup(form, '下载范围');
+    const media = optionGroup(right, '下载范围');
     media.append(element('small', '格式由平台提供的媒体决定，脚本保留实际格式，不转换文件。'));
     function mediaGroup(title, key, label, formats) {
       const group = optionGroup(media, title);
@@ -1638,7 +1830,7 @@
       media.append(element('small', 'B 站当前支持动态和图文中的图片。视频稿件下载不在当前支持范围内。'));
     }
     if (site === 'x') {
-      const quotes = optionGroup(form, 'X 引用帖');
+      const quotes = optionGroup(right, 'X 引用帖');
       field(quotes, 'quoteDepth', '引用深度（0 仅下载当前帖）', 'number').min = 0;
       controls.quoteDepth.input.max = 5;
       controls.quoteDepth.input.required = true;
@@ -1647,10 +1839,24 @@
       ]);
       field(quotes, 'lookup', '页面数据不完整时查询 X 的公开嵌入服务', 'checkbox');
     }
-    const naming = optionGroup(form, '文件名');
+    const naming = optionGroup(left, '文件名');
     const template = field(naming, 'filename', '文件名模板');
     template.required = true;
     template.maxLength = 420;
+    const parts = element('div');
+    parts.className = 'xmd-template-parts';
+    for (const key of ['date', site === 'x' ? 'handle' : 'author', 'postid', 'index', 'ext']) {
+      const part = element('button', '%' + key + '%');
+      part.type = 'button';
+      part.title = '插入' + fields[key];
+      part.addEventListener('click', () => {
+        template.setRangeText(part.textContent, template.selectionStart, template.selectionEnd, 'end');
+        template.focus();
+        refreshPreview();
+      });
+      parts.append(part);
+    }
+    naming.append(parts);
     field(naming, 'timezone', '%date% 和 %time% 使用的时区', 'select', [
       ['local', '浏览器本地时区'], ['china', '北京时间'], ['utc', 'UTC'],
     ]);
@@ -1659,9 +1865,9 @@
     controls.titleLength.input.required = true;
     field(naming, 'missing', '缺失字段的替代文字（可留空）').maxLength = 80;
     const preview = element('output');
-    locationGroup.append(preview);
+    naming.append(preview);
 
-    const metadata = optionGroup(form, '元数据字段与模板');
+    const metadata = optionGroup(left, '元数据字段与模板');
     field(metadata, 'metadata', '字段模板（JSON）', 'textarea');
     metadata.append(element('small', '每行设置字段名与模板，例如 "description": "%posttext%"。可删除或新增字段。title、creator、description、source、identifier、created 同时映射到标准 XMP 字段。'));
     if (site === 'pixiv') metadata.append(element('small', 'Pixiv 字段写入独立的 XMP 命名空间。仅在缺少对应标准字段时补写，包括标签字段。'));
@@ -1675,14 +1881,13 @@
     reference.append(element('summary', '查看全部模板字段'), legend, element('small', '用 %% 输出一个百分号。'));
     metadata.append(reference);
 
-    const ui = optionGroup(form, siteNames[site] + ' 的按钮与提示');
+    const ui = optionGroup(right, siteNames[site] + ' 的按钮与提示');
     ui.append(element('small', {
       x: '时间线和图片查看器：下载按钮位于分享按钮旁。右键下载按钮可打开设置。',
       bili: '动态列表：下载按钮位于操作栏。图文详情：下载按钮位于侧边工具栏。右键下载按钮可打开设置。',
       xhs: '笔记详情：下载按钮位于分享按钮旁。图片预览：带 all 标记的按钮下载整篇笔记。右键下载按钮可打开设置。',
       pixiv: '作品和小说详情页：下载按钮位于页面右下角。右键下载按钮可打开设置。',
     }[site]));
-    ui.append(element('small', '本页设置仅对 ' + siteNames[site] + ' 生效。其他平台的设置单独保存。'));
     if (site === 'x') field(ui, 'button', '显示下载按钮', 'select', [
       ['media', '媒体帖、引用帖和图片查看器'], ['all', '所有可识别的帖子'],
     ]);
@@ -1693,7 +1898,8 @@
       if (type === 'checkbox') return input.checked;
       if (type === 'number') return input.valueAsNumber;
       const value = input.value;
-      if (key === 'folder' && (/^[~/\\]|^[A-Za-z]:|\\/.test(value) || value.split('/').some(part => /^\.\.?$/.test(part.trim())))) {
+      if (['folder', 'directoryFolder', 'remoteFolder'].includes(key) &&
+          (/^[~/\\]|^[A-Za-z]:|\\/.test(value) || value.split('/').some(part => /^\.\.?$/.test(part.trim())))) {
         throw new Error('子文件夹模板需要相对路径。绝对位置请使用文件夹选择器。');
       }
       if (key !== 'metadata') return value;
@@ -1706,67 +1912,101 @@
       return parsed;
     }
 
-    function saveSettings(values) {
+    function saveSettings({ device, ...values }) {
       if (oldFilenameTemplates[site] && Object.hasOwn(values, 'filename')) values.filenameTemplateVersion = 1;
       GM_setValue(SETTINGS, { ...GM_getValue(SETTINGS, {}), ...values });
+      if (device !== settings.device) GM_setValue(REMOTE_DEVICE, device);
       scheduleScan();
     }
 
     function refreshPreview() {
-      const current = options();
+      const current = {
+        ...settings, destination: destination.value, filename: template.value, folder: folder.value,
+        directoryFolder: directoryFolder.value, remoteFolder: remoteFolder.value,
+        saveAs: controls.saveAs.input.checked, conflict: conflict.value, missing: controls.missing.input.value,
+        novelFormat: controls.novelFormat?.input.value,
+      };
       controls.metadata.label.hidden = mode.value === 'off' && !controls.videoJson?.input.checked &&
         !(site === 'pixiv' && controls.gif.input.checked);
       const demo = { ...Object.fromEntries(Object.keys(fields).map(key => [key, ''])),
         date: '2026-11-10', time: '164000', handle: 'labrin', at: '@labrin', author: 'Labrin',
         postid: '1987654321000000000', sourceid: '1987654321000000000', medianame: 'ExampleImage',
         postname: '示例帖子正文首行', type: 'photo', index: 2, index2: '02', total: 4,
-        photoindex: 2, photototal: 4, mediaindex: 2, mediatotal: 4, layer: 0, ext: 'jpg', platform: siteNames[site], assetindex: 2 };
+        photoindex: 2, photototal: 4, mediaindex: 2, mediatotal: 4, layer: 0, ext: 'jpg', platform: siteNames[site], assetindex: 2,
+        device: current.destination === 'remote' ? device.value.trim() : '' };
       if (site === 'pixiv' && pixivRoute(new URL(location.href))?.type === 'novel') {
         Object.assign(demo, { type: 'novel', ext: current.novelFormat, postname: '示例小说标题',
           index: 1, index2: '01', total: 1, photoindex: '', photototal: 0, mediaindex: 1, mediatotal: 1, assetindex: 1 });
       }
-      const base = current.destination === 'directory' ? (directory?.name || '尚未选择的文件夹') : 'Chrome 下载目录';
+      const base = current.destination === 'remote' ? 'WebDAV 目录'
+        : current.destination === 'directory' ? ((pickedDirectory || directory)?.name || '尚未选择的文件夹')
+        : 'Chrome 下载目录';
       preview.textContent = '示例保存位置：' + base + '/' + filePath(demo, current);
       if (current.destination === 'browser' && (current.saveAs || current.conflict === 'prompt')) {
         preview.textContent += '（保存对话框中可更改最终位置）';
       }
     }
+    const footer = element('footer');
+    const status = element('small');
+    status.setAttribute('role', 'alert');
+    status.hidden = true;
+    const reset = element('button', '恢复本站默认值');
+    reset.className = 'xmd-reset';
+    reset.type = 'button';
+    const cancel = element('button', '取消');
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => dialog.close());
+    const save = element('button', '保存设置');
+    save.type = 'submit';
     for (const [key, control] of Object.entries(controls)) {
       control.input.addEventListener('input', () => {
-        try {
-          const value = readSetting(key, control);
-          const changes = { [key]: value };
-          if (key === 'destination' && value === 'directory' && conflict.value === 'prompt') {
-            changes.conflict = 'uniquify';
-          }
-          saveSettings(changes);
-          control.error.hidden = true;
-          if (key === 'destination') updateDirectory();
-          refreshPreview();
-        } catch (error) {
-          control.error.textContent = '当前修改未保存。' + error.message;
-          control.error.hidden = false;
-        }
+        control.error.hidden = status.hidden = true;
+        if (key === 'destination') updateDirectory();
+        if (key === 'device') connection.textContent = '';
+        refreshPreview();
       });
     }
     refreshPreview();
-
-    const footer = element('footer');
-    const reset = element('button', '恢复默认值');
-    reset.type = 'button';
     reset.addEventListener('click', () => {
-      saveSettings(Object.fromEntries(Object.keys(controls).map(key => [key, defaults[key]])));
       for (const [key, { input, type, error }] of Object.entries(controls)) {
+        if (key === 'device') continue;
         if (type === 'checkbox') input.checked = defaults[key];
         else input.value = type === 'textarea' ? JSON.stringify(defaults.metadata, null, 2) : defaults[key];
         error.hidden = true;
       }
+      pickedDirectory = undefined;
+      status.hidden = true;
       updateDirectory();
       refreshPreview();
     });
-    footer.append(reset);
-    form.append(footer);
-    form.addEventListener('submit', event => event.preventDefault());
+    footer.append(status, reset, cancel, save);
+    form.append(body, footer);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (save.disabled) return;
+      const values = {};
+      for (const [key, control] of Object.entries(controls)) {
+        try { values[key] = readSetting(key, control); } catch (error) {
+          if (control.label.closest('[hidden]')) continue;
+          control.error.textContent = error.message;
+          control.error.hidden = false;
+          control.input.focus();
+          return;
+        }
+      }
+      values.device = values.device.trim();
+      if (values.destination === 'remote') {
+        try { configuredWebdav(values.device); } catch (error) {
+          status.textContent = error.message;
+          status.hidden = false;
+          return;
+        }
+      }
+      save.disabled = true;
+      if (pickedDirectory) await rememberDirectory(pickedDirectory);
+      saveSettings(values);
+      dialog.close();
+    });
 
     dialog.append(header, form);
     dialog.addEventListener('close', () => dialog.remove(), { once: true });
@@ -2079,7 +2319,10 @@
           const saved = await saveFile(output.payload, imagePath, settings, handle);
           metadataValues.filename = filenameOf(saved.path);
           images.set(key, metadataValues.filename);
-          if (output.sidecar) await saveFile(metadataBlob(renderMetadata(metadataValues, settings)), saved.path + '.json', settings, handle);
+          if (output.sidecar || settings.destination === 'remote') {
+            await saveMetadata(output.sidecar ? renderMetadata(metadataValues, settings) : {},
+              saved.path, settings, handle);
+          }
         }
         if (output.reason) warnings.push(key + ' 的 XMP 已改存 JSON（' + output.reason + '）');
       } catch (error) {
@@ -2094,6 +2337,13 @@
         ...(cover ? ['封面：' + cover] : []), ...(post.text ? ['', post.text] : []),
         '', novelBody(tokens, images, false).content].join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
     const saved = await saveFile(payload, path, settings, handle);
+    if (settings.destination === 'remote') {
+      try {
+        await saveMetadata({}, saved.path, settings, handle);
+      } catch (error) {
+        warnings.push('小说已上传，设备信息保存失败（' + error.message + '）');
+      }
+    }
     return { state: saved.state, warning: warnings.join('\n') };
   }
 

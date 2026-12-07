@@ -14,19 +14,45 @@ function load(hostname = 'x.com', downloadMode = 'browser', overrides = {}) {
   window.top = window;
   const context = vm.createContext({
     unsafeWindow: window, window, location: { hostname, pathname: '/', origin: 'https://' + hostname },
-    TextEncoder, TextDecoder, URL, Blob, navigator: {},
+    TextEncoder, TextDecoder, URL, Blob, btoa, setTimeout, clearTimeout, navigator: {},
     GM_getValue: () => ({}), GM_info: { downloadMode },
     GM_download: details => { downloads.push(details); details.onload(); },
     ...overrides,
   });
   vm.runInContext(source.slice(0, startup) +
     'globalThis.api = { contextFor, filePath, saveFile, defaults, options, enqueueDownload, takeBiliDownload, ' +
-    'cleanLink, resolvePixiv, saveMedia, idle: () => queue };\n})();', context);
+    'cleanLink, resolvePixiv, saveMedia, configuredWebdav, checkWebdav, idle: () => queue };\n})();', context);
   return { ...context.api, downloads, window };
 }
 
 const values = { ext: 'jpg', sourceid: '123', outerid: '123', mediaindex: 1, handle: 'author' };
 const settings = (api, extra) => ({ ...api.defaults, filename: 'example.%ext%', folder: 'Chrome/X', ...extra });
+
+test('WebDAV checks the locally configured directory and keeps the address out of connection errors', async () => {
+  const storage = {
+    'webdav-settings-v1': { endpoint: 'https://media.invalid/dav', username: 'test', password: 'test' },
+    'webdav-device-v1': 'test-device',
+  };
+  const request = [];
+  const api = load('x.com', 'browser', {
+    GM_getValue: (key, fallback) => storage[key] ?? fallback,
+    GM_xmlhttpRequest: details => {
+      request.push(details);
+      if (request.length > 1) throw new Error('Failed at ' + details.url);
+      details.onload({ status: 207 });
+    },
+  });
+
+  await api.checkWebdav(api.configuredWebdav());
+  assert.equal(request[0].method, 'PROPFIND');
+  assert.equal(request[0].url, 'https://media.invalid/dav/');
+  assert.equal(request[0].headers.Authorization, 'Basic ' + btoa('test:test'));
+  await assert.rejects(api.checkWebdav(api.configuredWebdav()), {
+    message: '无法连接 WebDAV。请检查地址、网络和 Tampermonkey 的访问权限',
+  });
+  delete storage['webdav-settings-v1'];
+  assert.throws(() => api.configuredWebdav(), /请填写 WebDAV 目录的完整地址/);
+});
 
 function directoryDatabase() {
   const records = new Map();
