@@ -48,6 +48,7 @@ git pull --ff-only
 | 名称 | 文件 | 功能说明 |
 | --- | --- | --- |
 | 聚合媒体下载 | [media-downloader.user.js](tampermonkey/media-downloader.user.js) | 在 X、B 站动态、小红书笔记和 Pixiv 下载媒体，支持 Pixiv 小说导出、分站目录、命名模板与图片 XMP 元数据 |
+| NotebookLM 思维导图工具 | [notebook-mindmap.user.js](tampermonkey/notebook-mindmap.user.js) | 展开与收起导图分支，预览、复制和下载带 YAML 头的 Markdown，下载导图图片 |
 
 浏览器端脚本统一存放在 [tampermonkey](tampermonkey) 目录，目录约定与安装步骤见 [tampermonkey/README.md](tampermonkey/README.md)。
 
@@ -66,7 +67,8 @@ tools/
 │   └── install.ps1
 └── tampermonkey/
     ├── README.md
-    └── media-downloader.user.js
+    ├── media-downloader.user.js
+    └── notebook-mindmap.user.js
 ```
 
 每个插件有自己的 `plugin.json`。每个 skill 的入口位于插件目录中的 `skills/<skill-name>/SKILL.md`。仓库维护说明见 [AGENTS.md](AGENTS.md)。

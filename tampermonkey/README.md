@@ -7,6 +7,7 @@
 | 名称 | 文件 | 适用站点 | 功能说明 |
 | --- | --- | --- | --- |
 | 聚合媒体下载 | [media-downloader.user.js](media-downloader.user.js) | X、B 站动态、小红书笔记、Pixiv | 下载原尺寸图片、视频、动图、实况照片和 Pixiv 小说，支持分站子目录、命名模板、图片 XMP 元数据写入与分享链接清理 |
+| NotebookLM 思维导图工具 | [notebook-mindmap.user.js](notebook-mindmap.user.js) | Gemini Notebook（NotebookLM） | 一键展开与收起，预览、复制和下载 Markdown，下载导图图片 |
 
 ## 目录约定
 
@@ -19,6 +20,14 @@
 
 1. 在浏览器中安装 Tampermonkey 扩展。
 2. 打开 Tampermonkey 管理面板，在实用工具中导入本地 `.user.js` 文件，或在浏览器中访问对应 `.user.js` 文件的 GitHub Raw 链接以打开安装确认页。
+
+## NotebookLM 思维导图工具
+
+1. 导入 [notebook-mindmap.user.js](notebook-mindmap.user.js)，在 NotebookLM 的 Studio 中打开已有的思维导图。
+2. 在导图工具栏使用「全部展开」或「全部收起」。点击「Markdown」切换到 Markdown 视图。
+3. 点击「复制 Markdown」复制全文，或点击「下载」选择 Markdown 树或图片。
+
+普通视图和展开视图均可使用。复制与下载的 Markdown 包含相同的 YAML 头，记录笔记本链接、原始来源链接和摘要。
 
 ## Tampermonkey 下载配置
 
