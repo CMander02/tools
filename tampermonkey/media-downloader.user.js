@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         聚合媒体下载
 // @namespace    https://github.com/CMander02/tools
-// @version      1.4.1
+// @version      1.4.2
 // @description  下载 X、B 站动态、小红书和 Pixiv 的媒体。支持 Pixiv 小说、分站目录、命名模板和图片元数据。
 //
 // @homepageURL  https://github.com/CMander02/tools/tree/main/tampermonkey
@@ -126,7 +126,7 @@
 
   const defaults = {
     destination: site === 'pixiv' && typeof page.showDirectoryPicker === 'function' ? 'directory' : 'browser',
-    folder: { x: '', bili: 'Bilibili', xhs: '小红书', pixiv: 'Pixiv' }[site], directoryFolder: '',
+    folder: { x: 'X', bili: 'Bilibili', xhs: '小红书', pixiv: 'Pixiv' }[site], directoryFolder: '',
     remoteFolder: '%platform%/%postid%',
     saveAs: false, conflict: 'uniquify',
     photo: true, video: true, gif: true, live: true, videoJson: false, original: true, quality: 'best',
@@ -151,6 +151,12 @@
   };
   const options = () => {
     const settings = { ...defaults, ...GM_getValue(SETTINGS, {}) };
+    if (!settings.browserFolderVersion) {
+      const [root, ...rest] = settings.folder.split('/');
+      const legacy = root === 'Chrome' && [defaults.folder, siteNames[site], '%platform%'].includes(rest[0]);
+      if (legacy) settings.folder = [defaults.folder, ...rest.slice(1)].join('/');
+      if ((site === 'x' && !settings.folder) || settings.folder === '%platform%') settings.folder = defaults.folder;
+    }
     if (!settings.filenameTemplateVersion && settings.filename === oldFilenameTemplates[site]) {
       settings.filename = defaults.filename;
     }
@@ -1310,7 +1316,19 @@
       '.xmd-dialog footer{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}',
       '.xmd-dialog [hidden]{display:none!important}',
       '.xmd-settings{width:min(900px,calc(100vw - 28px));max-height:calc(100dvh - 28px);overflow:hidden}',
-      '.xmd-dialog.xmd-settings form{display:flex;flex-direction:column;max-height:calc(100dvh - 91px);padding:0}',
+      '.xmd-settings[open]{display:flex;flex-direction:column;box-shadow:0 16px 64px #0003}',
+      '.xmd-settings header,.xmd-settings footer{flex:none}',
+      '.xmd-dialog.xmd-settings form{display:flex;flex-direction:column;min-height:0;padding:0}',
+      '.xmd-settings-body>div{min-width:0}',
+      '.xmd-settings .xmd-picker{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;margin:10px 0}',
+      '.xmd-picker small{flex:1 1 140px}',
+      '.xmd-settings output{padding:10px 12px;background:#1681c51a;border-radius:8px;font-size:13px}',
+      '.xmd-settings button:hover{background-color:#1681c523}',
+      '.xmd-settings button[type=submit]:hover{background:#07558d}',
+      '.xmd-settings :focus-visible{outline:2px solid #2196db;outline-offset:2px}',
+      '.xmd-settings label small[role=status]{color:#bd3621;opacity:1}',
+      '.xmd-settings.xmd-dark label small[role=status]{color:#ffb4a9}',
+      '@media(max-width:420px){.xmd-settings header{padding:10px 12px}.xmd-settings footer button{font-size:12px;padding:6px 8px}.xmd-settings footer{gap:5px}}',
       '.xmd-settings-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;padding:16px 20px;overflow:auto;scrollbar-gutter:stable}',
       '.xmd-settings fieldset{border-color:#dce3ea;padding:10px 12px}',
       '.xmd-settings fieldset fieldset{margin:8px 0;padding:6px 9px}',
@@ -1677,7 +1695,7 @@
           input.append(option);
         }
       } else if (type === 'textarea') {
-        input.rows = 9;
+        input.rows = key === 'filename' ? 3 : 9;
         input.spellcheck = false;
       } else {
         input.type = type;
@@ -1686,7 +1704,7 @@
         input.checked = settings[key];
         label.append(input, ' ', labelTitle);
       } else {
-        input.value = type === 'textarea' ? JSON.stringify(settings[key], null, 2) : settings[key];
+        input.value = key === 'metadata' ? JSON.stringify(settings[key], null, 2) : settings[key];
         label.append(labelTitle, input);
       }
       const error = element('small');
@@ -1703,10 +1721,10 @@
       ['browser', 'Chrome 下载目录'], ['directory', '手动选择本地文件夹'], ['remote', '上传到 WebDAV'],
     ]);
     const folder = field(locationGroup, 'folder', 'Chrome 子文件夹模板（相对于 Chrome 下载目录）');
-    folder.placeholder = site === 'x' ? 'X/%handle%' : defaults.folder + '/%author%';
+    folder.placeholder = '留空直接保存到 Chrome 下载目录';
     folder.maxLength = 320;
     const directoryFolder = field(locationGroup, 'directoryFolder', '本地子文件夹模板（相对于所选文件夹）');
-    directoryFolder.placeholder = folder.placeholder;
+    directoryFolder.placeholder = '留空直接保存到所选文件夹';
     directoryFolder.maxLength = 320;
     field(locationGroup, 'saveAs', '每个文件下载时询问保存位置', 'checkbox');
     const conflict = field(locationGroup, 'conflict', '文件名重复时', 'select', [
@@ -1722,6 +1740,15 @@
     const pick = element('button', embeddedDirectoryBlocked ? '在独立页面选择本地文件夹…' : '选择本地文件夹…');
     pick.type = 'button';
     const chosen = element('small');
+    chosen.setAttribute('role', 'status');
+    const picker = element('div');
+    picker.className = 'xmd-picker';
+    picker.append(pick, chosen);
+    controls.directoryFolder.label.before(picker);
+    const warning = element('small');
+    warning.setAttribute('role', 'status');
+    warning.textContent = '已包含 Chrome/。如果下载目录本身叫 Chrome，请去掉这一层。';
+    controls.folder.label.after(warning);
     const remote = optionGroup(locationGroup, '远程服务器');
     const remoteFolder = field(remote, 'remoteFolder', '远程子文件夹模板');
     remoteFolder.placeholder = defaults.remoteFolder;
@@ -1746,29 +1773,34 @@
       }
     });
     remote.append(check, connection);
+    let restorePrompt = false;
     const updateDirectory = () => {
       const custom = destination.value === 'directory';
       const uploading = destination.value === 'remote';
       const browser = destination.value === 'browser';
       controls.folder.label.hidden = !browser;
       controls.directoryFolder.label.hidden = !custom;
-      controls.saveAs.label.hidden = downloadMode.hidden = !browser;
-      pick.hidden = chosen.hidden = !custom;
+      controls.saveAs.label.hidden = help.hidden = !browser;
+      picker.hidden = !custom;
       remote.hidden = !uploading;
       controls.conflict.label.hidden = uploading;
       conflict.querySelector('option[value="prompt"]').disabled = custom;
-      if (custom && conflict.value === 'prompt') conflict.value = 'uniquify';
+      if (custom && conflict.value === 'prompt') {
+        restorePrompt = true;
+        conflict.value = 'uniquify';
+      } else if (browser && restorePrompt) {
+        conflict.value = 'prompt';
+        restorePrompt = false;
+      }
       chosen.textContent = embeddedDirectoryBlocked ? '在独立动态页面使用本地文件夹。'
-        : pickedDirectory ? '待保存 ' + pickedDirectory.name
+        : pickedDirectory ? '保存后使用「' + pickedDirectory.name + '」'
         : directory ? '当前已选 ' + directory.name + (directorySaveFailed ? '（仅本页可用）' : '')
         : '尚未选择文件夹。点击下载时会提示选择。';
       locationHelp.textContent = custom
-        ? '选择一个现有的上级文件夹。子文件夹路径用 / 分隔，下载时会自动创建缺少的子文件夹。留空则直接保存到所选文件夹。' +
-          '浏览器按站点记住所选文件夹，并在需要时再次询问写入权限。'
+        ? '用 / 分隔子文件夹，下载时自动创建。浏览器按站点记住所选文件夹。'
         : uploading
         ? '上传时自动创建子文件夹，重名时追加序号。每个媒体文件旁都会保存包含设备名的 JSON。'
-        : '子文件夹路径用 / 分隔。Chrome/X 表示「Chrome 下载目录/Chrome/X」。请在 chrome://settings/downloads 核对 Chrome 下载目录，避免重复填写已有的目录层级。留空则直接使用 Chrome 下载目录。' +
-          (site === 'pixiv' ? ' 如果 Chrome 将文件存到了根目录并改成随机文件名，请改用手动选择本地文件夹。' : '');
+        : '只填下载目录下的相对路径，例如 ' + defaults.folder + '/%author%。留空直接保存到下载目录。';
     };
     pick.addEventListener('click', async () => {
       if (embeddedDirectoryBlocked) {
@@ -1784,7 +1816,11 @@
         if (error.name !== 'AbortError') chosen.textContent = '无法选择文件夹：' + error.message;
       }
     });
-    locationGroup.append(downloadMode, pick, chosen);
+    const help = element('details');
+    help.append(element('summary', 'Tampermonkey 下载设置'), downloadMode);
+    help.open = !browserApi;
+    const preview = element('output');
+    locationGroup.append(preview, help);
     updateDirectory();
 
     const media = optionGroup(right, '下载范围');
@@ -1840,7 +1876,10 @@
       field(quotes, 'lookup', '页面数据不完整时查询 X 的公开嵌入服务', 'checkbox');
     }
     const naming = optionGroup(left, '文件名');
-    const template = field(naming, 'filename', '文件名模板');
+    const template = field(naming, 'filename', '文件名模板', 'textarea');
+    template.addEventListener('input', () => {
+      if (template.value.includes('\n')) template.value = template.value.replace(/\n/g, '');
+    });
     template.required = true;
     template.maxLength = 420;
     const parts = element('div');
@@ -1864,8 +1903,6 @@
     controls.titleLength.input.max = 250;
     controls.titleLength.input.required = true;
     field(naming, 'missing', '缺失字段的替代文字（可留空）').maxLength = 80;
-    const preview = element('output');
-    naming.append(preview);
 
     const metadata = optionGroup(left, '元数据字段与模板');
     field(metadata, 'metadata', '字段模板（JSON）', 'textarea');
@@ -1913,6 +1950,7 @@
     }
 
     function saveSettings({ device, ...values }) {
+      if (Object.hasOwn(values, 'folder')) values.browserFolderVersion = 1;
       if (oldFilenameTemplates[site] && Object.hasOwn(values, 'filename')) values.filenameTemplateVersion = 1;
       GM_setValue(SETTINGS, { ...GM_getValue(SETTINGS, {}), ...values });
       if (device !== settings.device) GM_setValue(REMOTE_DEVICE, device);
@@ -1941,6 +1979,7 @@
       const base = current.destination === 'remote' ? 'WebDAV 目录'
         : current.destination === 'directory' ? ((pickedDirectory || directory)?.name || '尚未选择的文件夹')
         : 'Chrome 下载目录';
+      warning.hidden = current.destination !== 'browser' || !/^Chrome\//i.test(folder.value);
       preview.textContent = '示例保存位置：' + base + '/' + filePath(demo, current);
       if (current.destination === 'browser' && (current.saveAs || current.conflict === 'prompt')) {
         preview.textContent += '（保存对话框中可更改最终位置）';
@@ -1962,6 +2001,7 @@
       control.input.addEventListener('input', () => {
         control.error.hidden = status.hidden = true;
         if (key === 'destination') updateDirectory();
+        if (key === 'conflict') restorePrompt = false;
         if (key === 'device') connection.textContent = '';
         refreshPreview();
       });
@@ -1971,10 +2011,12 @@
       for (const [key, { input, type, error }] of Object.entries(controls)) {
         if (key === 'device') continue;
         if (type === 'checkbox') input.checked = defaults[key];
-        else input.value = type === 'textarea' ? JSON.stringify(defaults.metadata, null, 2) : defaults[key];
+        else input.value = key === 'metadata' ? JSON.stringify(defaults.metadata, null, 2) : defaults[key];
         error.hidden = true;
       }
       pickedDirectory = undefined;
+      restorePrompt = false;
+      connection.textContent = '';
       status.hidden = true;
       updateDirectory();
       refreshPreview();
@@ -2003,14 +2045,16 @@
         }
       }
       save.disabled = true;
-      if (pickedDirectory) await rememberDirectory(pickedDirectory);
+      if (values.destination === 'directory' && pickedDirectory) await rememberDirectory(pickedDirectory);
       saveSettings(values);
       dialog.close();
     });
 
     dialog.append(header, form);
-    dialog.addEventListener('close', () => dialog.remove(), { once: true });
-    document.body.append(dialog);
+    const host = element('div');
+    host.attachShadow({ mode: 'open' }).append(style.cloneNode(true), dialog);
+    dialog.addEventListener('close', () => host.remove(), { once: true });
+    document.body.append(host);
     settingsDialog = dialog;
     dialog.showModal();
     if (!embeddedDirectoryBlocked) restoreDirectory().then(() => {

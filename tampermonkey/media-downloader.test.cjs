@@ -75,6 +75,38 @@ function directoryDatabase() {
   };
 }
 
+test('browser defaults and legacy site templates use one directory below the Chrome download directory', async () => {
+  for (const [host, name] of [['x.com', 'X'], ['www.bilibili.com', 'Bilibili'],
+    ['www.xiaohongshu.com', '小红书'], ['www.pixiv.net', 'Pixiv']]) {
+    const stored = { destination: 'browser', filename: 'example.%ext%' };
+    const api = load(host, 'browser', { GM_getValue: () => stored });
+    assert.equal(api.defaults.folder, name);
+    for (const folder of ['Chrome/' + name, 'Chrome/%platform%', '%platform%']) {
+      stored.folder = folder;
+      const config = api.options();
+      await api.saveFile(new Blob(['photo']), api.filePath(values, config), config, null);
+      assert.equal(api.downloads.at(-1).name, name + '/example.jpg');
+    }
+  }
+});
+
+test('migration preserves custom paths, manual folders, WebDAV and explicit new choices', () => {
+  const stored = { folder: '', directoryFolder: 'Local', remoteFolder: 'Chrome/X' };
+  const api = load('x.com', 'browser', { GM_getValue: () => stored });
+  assert.equal(api.options().folder, 'X');
+  stored.folder = 'Chrome/X/%handle%';
+  assert.equal(api.options().folder, 'X/%handle%');
+  assert.equal(api.options().directoryFolder, 'Local');
+  assert.equal(api.options().remoteFolder, 'Chrome/X');
+  stored.folder = 'Chrome/Archive';
+  assert.equal(api.options().folder, 'Chrome/Archive');
+  stored.browserFolderVersion = 1;
+  for (const folder of ['', 'Chrome/X', '%platform%']) {
+    stored.folder = folder;
+    assert.equal(api.options().folder, folder);
+  }
+});
+
 test('Chrome/X remains a relative nested path in browser mode', async () => {
   const api = load();
   const config = settings(api);
