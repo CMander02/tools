@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto').webcrypto;
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -14,19 +15,33 @@ function load(hostname = 'x.com', downloadMode = 'browser', overrides = {}) {
   window.top = window;
   const context = vm.createContext({
     unsafeWindow: window, window, location: { hostname, pathname: '/', origin: 'https://' + hostname },
-    TextEncoder, TextDecoder, URL, Blob, btoa, setTimeout, clearTimeout, navigator: {},
-    GM_getValue: () => ({}), GM_info: { downloadMode },
+    TextEncoder, TextDecoder, URL, URLSearchParams, crypto, Blob, btoa, setTimeout, clearTimeout, navigator: {},
+    GM_getValue: (_, fallback) => fallback, GM_info: { downloadMode },
     GM_download: details => { downloads.push(details); details.onload(); },
     ...overrides,
   });
   vm.runInContext(source.slice(0, startup) +
     'globalThis.api = { contextFor, filePath, saveFile, defaults, options, enqueueDownload, takeBiliDownload, ' +
+    'requestBiliTab, weiboPost, resolveWeibo, videoSource, uploaded: () => uploadQueue, ' +
     'cleanLink, resolvePixiv, saveMedia, configuredWebdav, checkWebdav, idle: () => queue };\n})();', context);
   return { ...context.api, downloads, window };
 }
 
+const siteStorage = stored => ({ GM_getValue: (key, fallback) => key.startsWith('settings-v1') ? stored : fallback });
 const values = { ext: 'jpg', sourceid: '123', outerid: '123', mediaindex: 1, handle: 'author' };
 const settings = (api, extra) => ({ ...api.defaults, filename: 'example.%ext%', folder: 'Chrome/X', ...extra });
+
+test('the published script keeps WebDAV settings empty and uses the same GitHub source for checks and downloads', () => {
+  const url = 'https://raw.githubusercontent.com/CMander02/tools/main/tampermonkey/media-downloader.user.js';
+  for (const tag of ['downloadURL', 'updateURL']) {
+    const line = source.split('\n').find(value => value.startsWith('// @' + tag + ' '));
+    assert.equal(line.trim().split(/\s+/).at(-1), url);
+  }
+  const api = load();
+  assert.equal(api.options().backgroundUpload, false);
+  assert.equal(api.options().device, '');
+  assert.throws(() => api.configuredWebdav('demo'), /WebDAV 目录的完整地址/);
+});
 
 test('WebDAV checks the locally configured directory and keeps the address out of connection errors', async () => {
   const storage = {
@@ -77,9 +92,9 @@ function directoryDatabase() {
 
 test('browser defaults and legacy site templates use one directory below the Chrome download directory', async () => {
   for (const [host, name] of [['x.com', 'X'], ['www.bilibili.com', 'Bilibili'],
-    ['www.xiaohongshu.com', '小红书'], ['www.pixiv.net', 'Pixiv']]) {
+    ['www.xiaohongshu.com', '小红书'], ['weibo.com', '微博'], ['www.pixiv.net', 'Pixiv']]) {
     const stored = { destination: 'browser', filename: 'example.%ext%' };
-    const api = load(host, 'browser', { GM_getValue: () => stored });
+    const api = load(host, 'browser', siteStorage(stored));
     assert.equal(api.defaults.folder, name);
     for (const folder of ['Chrome/' + name, 'Chrome/%platform%', '%platform%']) {
       stored.folder = folder;
@@ -92,7 +107,7 @@ test('browser defaults and legacy site templates use one directory below the Chr
 
 test('migration preserves custom paths, manual folders, WebDAV and explicit new choices', () => {
   const stored = { folder: '', directoryFolder: 'Local', remoteFolder: 'Chrome/X' };
-  const api = load('x.com', 'browser', { GM_getValue: () => stored });
+  const api = load('x.com', 'browser', siteStorage(stored));
   assert.equal(api.options().folder, 'X');
   stored.folder = 'Chrome/X/%handle%';
   assert.equal(api.options().folder, 'X/%handle%');
@@ -153,7 +168,7 @@ test('manual destination ignores the old Chrome template and writes into the sel
 });
 
 test('all sites use the selected folder directly, including default nonempty templates', () => {
-  for (const host of ['x.com', 'www.bilibili.com', 'www.xiaohongshu.com']) {
+  for (const host of ['x.com', 'www.bilibili.com', 'www.xiaohongshu.com', 'weibo.com', 'www.pixiv.net']) {
     const api = load(host);
     const config = settings(api, { destination: 'directory', folder: api.defaults.folder });
     assert.equal(api.filePath(values, config), 'example.jpg');
@@ -186,7 +201,7 @@ test('browser download errors show the extension and the local folder option', a
 test('Bilibili uses the X filename structure and updates the stored old default', () => {
   const oldTemplate = '%date%_%author%_%postid%_%postname%_%type%-%assetindex%.%ext%';
   const stored = { filename: oldTemplate };
-  const api = load('space.bilibili.com', 'browser', { GM_getValue: () => stored });
+  const api = load('space.bilibili.com', 'browser', siteStorage(stored));
   const item = { kind: 'photo' };
   const post = { platform: 'bili', id: '123', author: '1lch2', time: '2026-11-21T03:00:00.000Z',
     text: '动态正文', media: [item, { kind: 'photo' }] };
@@ -264,6 +279,101 @@ test('a standalone Bilibili download only resumes once for the requested post', 
   assert.equal(open(id).takeBiliDownload(), '');
 });
 
+test('Weibo mixed posts retain original images and video choices without duplicating the forwarded video', async () => {
+  const api = load('weibo.com');
+  const picture = { pic_id: 'photo1', bmiddle: { url: 'https://wx1.sinaimg.cn/bmiddle/photo1.jpg' } };
+  const video = { object_id: '123:456', media_info: { playback_list: [720, 1080].map(height => ({
+    play_info: { mime: 'video/mp4', url: 'https://f.video.weibocdn.com/' + height + '.mp4',
+      width: height === 720 ? 1280 : 1920, height, bitrate: height * 1000 },
+  })) } };
+  const post = api.weiboPost({ user: { idstr: '20' }, mblogid: 'outer', page_info: video, retweeted_status: {
+    user: { idstr: '10', screen_name: 'Writer' }, mblogid: 'inner', pic_infos: { photo1: picture },
+    mix_media_info: { items: [{ type: 'pic', data: picture }, { type: 'video', data: video }] },
+  } });
+  const config = { ...api.options(), lookup: false, quoteDepth: 1 };
+  const { posts } = await api.resolveWeibo(post, config);
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0].media.length, 0);
+  const [photo, movie] = posts[1].media;
+  assert.equal(posts[1].media.length, 2);
+  assert.equal(photo.source.url, 'https://wx1.sinaimg.cn/large/photo1.jpg');
+  assert.match(api.videoSource(movie, 'best').url, /1080\.mp4$/);
+  assert.match(api.videoSource(movie, '720').url, /720\.mp4$/);
+  assert.equal((await api.resolveWeibo(post, { ...config, quoteDepth: 0 })).posts.length, 1);
+  assert.equal(api.cleanLink('https://www.weibo.com/10/inner?from=share').href, posts[1].url);
+  assert.equal(api.cleanLink('https://video.weibo.com/show?fid=123:456&from=share').href,
+    'https://weibo.com/tv/show/123:456');
+});
+
+test('Bilibili embedded downloads use the parent tab or fall back to a single-use detail URL', () => {
+  const tab = { xmdBiliRequest: 'bili-tab-request:current' };
+  const records = new Map();
+  const api = load('t.bilibili.com', 'browser', {
+    GM_getTab: callback => callback(tab),
+    GM_setValue: (key, value) => records.set(key, value),
+    GM_getValue: (key, fallback) => key === 'settings-v1:bili' ? { destination: 'directory' } : fallback,
+    setTimeout: () => {},
+  });
+  const id = '1273055540937752600';
+  const request = { type: 'download', posts: [{ id, platform: 'bili' }] };
+  api.requestBiliTab(request);
+  assert.equal(records.get(tab.xmdBiliRequest), request);
+  delete tab.xmdBiliRequest;
+  let target;
+  api.window.open = url => { target = new URL(url); };
+  api.requestBiliTab(request);
+  assert.equal(target.origin + target.pathname, 'https://www.bilibili.com/opus/' + id);
+  assert.match(target.hash, /^#xmd-download=[a-f0-9-]{36}$/);
+  assert.equal(records.get('bili-download-request:' + target.hash.split('=')[1]).id, id);
+});
+
+test('WebDAV is opt-in, keeps credentials out of media and mirrors the local file only after saving', async () => {
+  const storage = {
+    'settings-v1:bili': { folder: 'Chrome/%platform%', filename: '%postid%.%ext%', remoteFolder: 'Mirror/%platform%',
+      metadataMode: 'off', feedback: false },
+    'webdav-device-v1': 'TestPC',
+    'webdav-settings-v1': { endpoint: 'https://media.invalid/dav/', username: 'test', password: 'fixture-only' },
+  };
+  const requests = [];
+  const events = [];
+  const api = load('www.bilibili.com', 'browser', {
+    GM_getValue: (key, fallback) => storage[key] ?? fallback,
+    GM_download: details => { events.push(details.name); details.onload(); },
+    GM_xmlhttpRequest: details => {
+      requests.push(details);
+      events.push(details.method);
+      if (details.method === 'GET') details.onload({ status: 200, response: new Blob([Uint8Array.of(255, 216)]) });
+      else details.onload({ status: 201 });
+    },
+  });
+  const post = { platform: 'bili', id: '123', text: '', media: [
+    { kind: 'photo', source: { url: 'https://i0.hdslb.com/bfs/photo.jpg', ext: 'jpg' } },
+  ] };
+  const download = async () => {
+    api.enqueueDownload(post.id, null, api.options(), () => ({ posts: [post], warnings: [] }));
+    await api.idle();
+    await api.uploaded();
+  };
+  await download();
+  assert.deepEqual(events, ['GET', 'Bilibili/TestPC_123.jpg']);
+  assert.equal(requests[0].headers?.Authorization, undefined);
+  events.length = requests.length = 0;
+  storage['webdav-background-v1'] = true;
+  storage['settings-v1:bili'].filename = '%postid%_%DEVICE%.%ext%';
+  await download();
+  assert.deepEqual(events, ['GET', 'Bilibili/123_TestPC.jpg', 'MKCOL', 'MKCOL', 'PUT', 'MOVE', 'PUT', 'MOVE']);
+  const [get, ...uploads] = requests;
+  assert.equal(get.headers?.Authorization, undefined);
+  for (const upload of uploads) {
+    assert.equal(new URL(upload.url).origin, 'https://media.invalid');
+    assert.equal(upload.redirect, 'error');
+    assert.equal(upload.headers.Authorization, 'Basic ' + btoa('test:fixture-only'));
+  }
+  const paths = uploads.filter(req => req.method === 'MOVE').map(req => decodeURI(new URL(req.headers.Destination).pathname));
+  assert.deepEqual(paths, ['/dav/Mirror/B 站/123_TestPC.jpg', '/dav/Mirror/B 站/123_TestPC.jpg.json']);
+  assert.deepEqual(JSON.parse(await uploads.at(-2).data.text()), { filename: '123_TestPC.jpg', device_name: 'TestPC' });
+});
+
 test('Pixiv downloads all original pages with their own filenames and post tags', async () => {
   const png = new Blob([Buffer.from('89504e470d0a1a0a', 'hex')], { type: 'image/png' });
   const url = 'https://i.pximg.net/img-original/';
@@ -299,7 +409,7 @@ test('Pixiv downloads all original pages with their own filenames and post tags'
 
 test('Pixiv defaults to the local folder and updates only the previous default filename', () => {
   const stored = {};
-  const api = load('www.pixiv.net', 'browser', { GM_getValue: () => stored });
+  const api = load('www.pixiv.net', 'browser', siteStorage(stored));
   assert.equal(api.options().destination, 'directory');
   assert.equal(load('www.pixiv.net', 'browser', { unsafeWindow: {} }).options().destination, 'browser');
   assert.equal(api.options().folder, 'Pixiv');

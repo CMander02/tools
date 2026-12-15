@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         聚合媒体下载
 // @namespace    https://github.com/CMander02/tools
-// @version      1.4.2
-// @description  下载 X、B 站动态、小红书和 Pixiv 的媒体。支持 Pixiv 小说、分站目录、命名模板和图片元数据。
+// @version      1.6.2
+// @description  下载 X、B 站动态、小红书、微博和 Pixiv 的媒体。支持分站目录、设备命名、图片元数据和 WebDAV 后台上传。
 //
 // @homepageURL  https://github.com/CMander02/tools/tree/main/tampermonkey
 // @downloadURL  https://raw.githubusercontent.com/CMander02/tools/main/tampermonkey/media-downloader.user.js
@@ -14,6 +14,9 @@
 // @match        https://space.bilibili.com/*
 // @match        https://t.bilibili.com/*
 // @match        https://www.xiaohongshu.com/*
+// @match        https://weibo.com/*
+// @match        https://www.weibo.com/*
+// @match        https://s.weibo.com/*
 // @match        https://www.pixiv.net/*
 //
 // @run-at       document-start
@@ -25,7 +28,9 @@
 // @grant        GM_setValue
 // @grant        GM_deleteValue
 // @grant        GM_registerMenuCommand
-// @grant        GM_openInTab
+// @grant        GM_getTab
+// @grant        GM_saveTab
+// @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @grant        GM_download
 //
@@ -41,6 +46,10 @@
 // @connect      xhscdn.com
 // @connect      xiaohongshu.com
 // @connect      xhslink.com
+// @connect      weibo.com
+// @connect      sinaimg.cn
+// @connect      weibocdn.com
+// @connect      miaopai.com
 // @connect      pximg.net
 // @connect      *
 // ==/UserScript==
@@ -53,15 +62,15 @@
   const page = unsafeWindow;
   const site = location.hostname.endsWith('.bilibili.com') ? 'bili'
     : location.hostname.endsWith('.xiaohongshu.com') ? 'xhs'
-      : location.hostname === 'www.pixiv.net' ? 'pixiv' : 'x';
+      : ['weibo.com', 'www.weibo.com', 's.weibo.com'].includes(location.hostname) ? 'weibo'
+        : location.hostname === 'www.pixiv.net' ? 'pixiv' : 'x';
   const topLevel = window.top === window;
   if (!topLevel && !(site === 'bili' &&
     (location.hostname === 't.bilibili.com' || /^\/(?:opus|dynamic)\//.test(location.pathname)))) return;
-  const embeddedDirectoryBlocked = !topLevel && (() => {
-    try { return window.top.location.origin !== location.origin; }
-    catch { return true; }
-  })();
-  const siteNames = { x: 'X', bili: 'B 站', xhs: '小红书', pixiv: 'Pixiv' };
+  const outerOrigin = location.ancestorOrigins?.[location.ancestorOrigins.length - 1];
+  const biliTabOwner = !topLevel && site === 'bili' && (!outerOrigin ||
+    ['https://www.bilibili.com', 'https://t.bilibili.com', 'https://space.bilibili.com'].includes(outerOrigin));
+  const siteNames = { x: 'X', bili: 'B 站', xhs: '小红书', weibo: '微博', pixiv: 'Pixiv' };
   const ARTICLE = 'article[data-testid="tweet"],article[role="article"]';
   const VIEWER = '[role="dialog"],[aria-modal="true"]';
   const MEDIA_ROUTE = /\/status\/\d+\/(?:photo|video)\/(\d+)\/?$/;
@@ -73,11 +82,14 @@
   const SETTINGS = site === 'x' ? 'settings-v1' : 'settings-v1:' + site;
   const REMOTE_SETTINGS = 'webdav-settings-v1';
   const REMOTE_DEVICE = 'webdav-device-v1';
+  const REMOTE_UPLOAD = 'webdav-background-v1';
   const remoteDefaults = { endpoint: '', username: '', password: '' };
   const mediaHosts = ['x.com', 'twitter.com', 't.co', 'pbs.twimg.com', 'video.twimg.com', 'cdn.syndication.twimg.com',
-    'hdslb.com', 'bilibili.com', 'b23.tv', 'xhscdn.com', 'xiaohongshu.com', 'xhslink.com', 'pximg.net'];
+    'hdslb.com', 'bilibili.com', 'b23.tv', 'xhscdn.com', 'xiaohongshu.com', 'xhslink.com',
+    'weibo.com', 'sinaimg.cn', 'weibocdn.com', 'miaopai.com', 'pximg.net'];
   const BILI_DOWNLOAD_REQUEST = 'bili-download-request:';
   const BILI_DIRECTORY_SETTINGS = '#xmd-directory-settings';
+  const BILI_TAB_REQUEST = 'bili-tab-request:';
   const MAX_CACHE = 1200;
   const cache = new Map();
   const active = new Set();
@@ -126,8 +138,8 @@
 
   const defaults = {
     destination: site === 'pixiv' && typeof page.showDirectoryPicker === 'function' ? 'directory' : 'browser',
-    folder: { x: 'X', bili: 'Bilibili', xhs: '小红书', pixiv: 'Pixiv' }[site], directoryFolder: '',
-    remoteFolder: '%platform%/%postid%',
+    folder: { x: 'X', bili: 'Bilibili', xhs: '小红书', weibo: '微博', pixiv: 'Pixiv' }[site], directoryFolder: '',
+    remoteFolder: '%platform%',
     saveAs: false, conflict: 'uniquify',
     photo: true, video: true, gif: true, live: true, videoJson: false, original: true, quality: 'best',
     novel: true, novelFormat: 'epub',
@@ -136,6 +148,7 @@
       x: '%date%_%handle%_%postid%_%type%-%index%of%total%.%ext%',
       bili: '%date%_%author%_%postid%_%type%-%index%of%total%.%ext%',
       xhs: '%date%_%author%_%postid%_%postname%_%type%-%assetindex%.%ext%',
+      weibo: '%date%_%author%_%postid%_%type%-%index%of%total%.%ext%',
       pixiv: '%date%_%author%_%postid%_%type%-%index%of%total%.%ext%',
     }[site],
     timezone: 'local', titleLength: 70, missing: '',
@@ -151,6 +164,9 @@
   };
   const options = () => {
     const settings = { ...defaults, ...GM_getValue(SETTINGS, {}) };
+    const device = GM_getValue(REMOTE_DEVICE, '');
+    settings.device = typeof device === 'string' ? device.trim() : '';
+    settings.backgroundUpload = GM_getValue(REMOTE_UPLOAD, false) === true;
     if (!settings.browserFolderVersion) {
       const [root, ...rest] = settings.folder.split('/');
       const legacy = root === 'Chrome' && [defaults.folder, siteNames[site], '%platform%'].includes(rest[0]);
@@ -164,8 +180,10 @@
   };
   let directory;
   let directoryRestore;
+  let directoryAccess;
   let directorySaveFailed = false;
   let queue = Promise.resolve();
+  let uploadQueue = Promise.resolve();
   let settingsDialog;
   let pendingBiliDownload = '';
 
@@ -388,14 +406,14 @@
     };
   }
 
-  function request(url, responseType, timeout = 20000, headers) {
+  function request(url, responseType, timeout = 20000, headers, anonymous = true) {
     const host = asUrl(url)?.hostname;
     if (!host || !mediaHosts.some(domain => host === domain || host.endsWith('.' + domain))) {
       return Promise.reject(new Error('媒体地址不在脚本支持的域名内'));
     }
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
-        method: 'GET', url, responseType, timeout, anonymous: true, headers,
+        method: 'GET', url, responseType, timeout, anonymous, headers,
         onload: result => result.status >= 200 && result.status < 300
           ? resolve(result.response) : reject(new Error('HTTP ' + result.status)),
         onerror: () => reject(new Error('网络请求失败')),
@@ -603,7 +621,7 @@
 
   const fields = {
     ext: '扩展名（不带点）', filename: '保存的文件名（仅供元数据模板使用）', medianame: '平台提供的媒体文件名（不带扩展名）',
-    platform: '平台名称', device: '本机设备名（远程上传时可用）', pairedphoto: '实况视频对应的静态图片序号',
+    platform: '平台名称', device: '本机设备名', pairedphoto: '实况视频对应的静态图片序号',
     assetindex: '图片或实况的图片序号，其他视频使用同类型序号',
     mediaid: '媒体 ID', type: '媒体类型',
     index: '同类型序号', total: '同类型总数', index2: '补零后的同类型序号',
@@ -692,7 +710,7 @@
     }
     return {
       ext: source.ext, medianame: (post.platform && item.id) || new URL(source.url).pathname.split('/').at(-1).replace(/\.[^.]+$/, ''),
-      platform: siteNames[post.platform || 'x'], device: settings.remote?.device, pairedphoto: item.pairedPhoto || '',
+      platform: siteNames[post.platform || 'x'], device: settings.device || settings.remote?.device, pairedphoto: item.pairedPhoto || '',
       assetindex: item.pairedPhoto || item.photoNumber || index,
       mediaid: item.id, type: item.kind, index, total: siblings.length, index2: String(index).padStart(2, '0'),
       photoindex: item.kind === 'photo' ? item.photoNumber || index : '', photototal: photoCount,
@@ -742,7 +760,10 @@
     const output = render(settings.filename, values, settings.missing, true);
     const suffix = '.' + values.ext;
     const stem = output.toLowerCase().endsWith(suffix) ? output.slice(0, -suffix.length) : output;
-    const name = (safePart(stem, 175) || (values.sourceid || values.outerid) + '_' + values.mediaindex) + suffix;
+    const device = /%device%/i.test(settings.filename) ? '' : safePart(values.device || '', 80);
+    const prefix = device ? device + '_' : '';
+    const name = prefix + (safePart(stem, 175 - encoder.encode(prefix).length) ||
+      (values.sourceid || values.outerid) + '_' + values.mediaindex) + suffix;
     return folder ? folder + '/' + name : name;
   }
 
@@ -1240,9 +1261,15 @@
     return saveFile(metadataBlob(metadata), path + '.json', settings, handle);
   }
 
-  async function saveMedia(job, outer, settings, handle, paths) {
+  function mediaPath(values, settings, paths) {
+    const path = uniquePath(filePath(values, settings), candidate => paths.has(candidate.toLowerCase()));
+    paths.add(path.toLowerCase());
+    return path;
+  }
+
+  async function saveMedia(job, outer, settings, handle, paths, mirror) {
     const { post, layer, item, position } = job;
-    if (item.kind === 'novel') return savePixivNovel(post, settings, handle);
+    if (item.kind === 'novel') return savePixivNovel(post, settings, handle, mirror);
     let source = item.kind === 'photo'
       ? item.source ? settings.original ? item.source : { ...item.source, url: item.photo }
         : photoSource(item.photo, settings.original)
@@ -1251,8 +1278,7 @@
     const photo = item.kind === 'photo' ? await preparePhoto(item, source) : null;
     if (photo) source = photo.source;
     const values = contextFor(post, outer, layer, item, source, position, settings);
-    const path = uniquePath(filePath(values, settings), candidate => paths.has(candidate.toLowerCase()));
-    paths.add(path.toLowerCase());
+    const path = mediaPath(values, settings, paths);
     values.filename = filenameOf(path);
     const output = photo ? await photoOutput(photo, values, settings) : null;
     const payload = output?.payload || (item.ugoira ? await request(source.url, 'blob', 300000, item.headers) : source.url);
@@ -1264,18 +1290,27 @@
     if (output?.reason && !['gif', 'avif'].includes(source.ext)) {
       metadataNotice = values.filename + ' 的 XMP 已改存 JSON（' + output.reason + '）';
     }
-    const media = await saveFile(payload, path, settings, handle);
+    const saved = await savePreparedMedia(payload, path, values, settings, handle, sidecar, item.ugoira);
+    if (mirror) {
+      const remotePath = mediaPath(values, mirror.settings, mirror.paths);
+      mirror.enqueue(path, () => savePreparedMedia(payload, remotePath, values, mirror.settings, null, sidecar, item.ugoira));
+    }
+    return { state: saved.state, warning: saved.warning || metadataNotice };
+  }
+
+  async function savePreparedMedia(payload, path, values, settings, handle, sidecar, frames) {
+    const saved = await saveFile(payload, path, settings, handle);
     if (sidecar || settings.destination === 'remote') {
-      values.filename = filenameOf(media.path);
-      const metadata = sidecar ? renderMetadata(values, settings) : {};
-      if (item.ugoira) metadata.frames = item.ugoira;
+      const filename = filenameOf(saved.path);
+      const metadata = sidecar ? renderMetadata({ ...values, filename }, settings) : {};
+      if (frames) metadata.frames = frames;
       try {
-        await saveMetadata(metadata, media.path, settings, handle);
+        await saveMetadata(metadata, saved.path, settings, handle);
       } catch (error) {
-        metadataNotice = values.filename + ' 的 JSON 元数据保存失败（' + error.message + '）';
+        return { ...saved, warning: filename + ' 的 JSON 元数据保存失败（' + error.message + '）' };
       }
     }
-    return { state: media.state, warning: metadataNotice };
+    return saved;
   }
 
   let style;
@@ -1320,8 +1355,6 @@
       '.xmd-settings header,.xmd-settings footer{flex:none}',
       '.xmd-dialog.xmd-settings form{display:flex;flex-direction:column;min-height:0;padding:0}',
       '.xmd-settings-body>div{min-width:0}',
-      '.xmd-settings .xmd-picker{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;margin:10px 0}',
-      '.xmd-picker small{flex:1 1 140px}',
       '.xmd-settings output{padding:10px 12px;background:#1681c51a;border-radius:8px;font-size:13px}',
       '.xmd-settings button:hover{background-color:#1681c523}',
       '.xmd-settings button[type=submit]:hover{background:#07558d}',
@@ -1334,6 +1367,8 @@
       '.xmd-settings fieldset fieldset{margin:8px 0;padding:6px 9px}',
       '.xmd-settings.xmd-dark fieldset,.xmd-settings.xmd-dark footer{border-color:#536471}',
       '.xmd-settings label{margin:9px 0}',
+      '.xmd-folder-controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:2px 0 12px}',
+      '.xmd-folder-controls small{flex:1 1 140px;margin:0;font-size:13px;opacity:1}',
       '.xmd-settings label:has(input[type=checkbox]){display:flex;align-items:center;justify-content:space-between;flex-direction:row-reverse;gap:10px}',
       '.xmd-settings input[type=checkbox]{appearance:none;position:relative;flex:none;width:34px;height:20px;border:1px solid #8899a6;border-radius:12px;background:#708290;cursor:pointer}',
       '.xmd-settings input[type=checkbox]::after{content:"";position:absolute;inset:2px auto auto 2px;width:14px;height:14px;border-radius:50%;background:white}',
@@ -1341,7 +1376,7 @@
       '.xmd-settings input[type=checkbox]:checked::after{transform:translateX(14px)}',
       '.xmd-settings .xmd-template-parts{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0 10px}',
       '.xmd-settings .xmd-template-parts button{font-size:12px;padding:2px 7px}',
-      '.xmd-settings small{overflow-wrap:anywhere;white-space:pre-wrap}',
+      '.xmd-settings pre,.xmd-settings small{overflow-wrap:anywhere;white-space:pre-wrap}',
       '.xmd-settings footer{border-top:1px solid #dce3ea;padding:12px 20px;align-items:center}',
       '.xmd-settings footer .xmd-reset{margin-inline-end:auto}',
       '.xmd-settings footer [role=alert]{flex:0 0 100%;color:#b42318}',
@@ -1364,6 +1399,7 @@
 
   function darkMode() {
     if (!document.body) return false;
+    if (site === 'weibo' && document.documentElement.dataset.theme === 'dark') return true;
     const channels = getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g)?.map(Number);
     return Boolean(channels && channels.slice(0, 3).every(value => value < 90) && channels[3] !== 0);
   }
@@ -1466,7 +1502,9 @@
   }
 
   function restoreDirectory() {
-    directoryRestore ??= directoryRecord('readonly').then(handle => { directory ??= handle; }, () => {});
+    if (directory) return Promise.resolve();
+    directoryRestore ??= directoryRecord('readonly').then(handle => { directory ??= handle; }, () => {})
+      .finally(() => { directoryRestore = undefined; });
     return directoryRestore;
   }
 
@@ -1486,16 +1524,63 @@
     return handle;
   }
 
-  async function selectedDirectory(settings) {
-    if (settings.destination !== 'directory') return null;
-    if (!directory) await restoreDirectory();
-    if (!directory) return rememberDirectory(await chooseDirectory());
+  function showIsolatedDialog(dialog) {
+    const host = element('div');
+    host.attachShadow({ mode: 'open' }).append(style.cloneNode(true), dialog);
+    dialog.addEventListener('close', () => host.remove(), { once: true });
+    document.body.append(host);
+    dialog.showModal();
+  }
+
+  function withFolderGesture(label, action) {
+    if (navigator.userActivation?.isActive !== false) return action();
+    return new Promise((resolve, reject) => {
+      ensureStyles();
+      const dialog = element('dialog');
+      dialog.className = 'xmd-dialog' + (darkMode() ? ' xmd-dark' : '');
+      dialog.setAttribute('aria-label', '本地文件夹权限');
+      const form = element('form');
+      const heading = element('h2', '本地文件夹权限');
+      const cancel = element('button', '取消');
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => dialog.close());
+      const submit = element('button', label);
+      submit.type = 'submit';
+      const footer = element('footer');
+      footer.append(cancel, submit);
+      form.append(heading, footer);
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        const result = action();
+        resolve(result);
+        dialog.close();
+      }, { once: true });
+      dialog.addEventListener('close', () => {
+        reject(new DOMException('已取消文件夹授权', 'AbortError'));
+      }, { once: true });
+      dialog.append(form);
+      showIsolatedDialog(dialog);
+    });
+  }
+
+  async function accessDirectory() {
+    await restoreDirectory();
+    if (!directory) {
+      return withFolderGesture('选择文件夹并下载', async () => rememberDirectory(await chooseDirectory()));
+    }
     const handle = directory;
     const permission = { mode: 'readwrite' };
-    if (await handle.queryPermission(permission) !== 'granted' && await handle.requestPermission(permission) !== 'granted') {
-      throw new Error('Chrome 未授予所选文件夹的写入权限');
+    if (await handle.queryPermission(permission) !== 'granted') {
+      const granted = await withFolderGesture('授权当前文件夹并下载', async () => handle.requestPermission(permission));
+      if (granted !== 'granted') throw new Error('Chrome 未授予所选文件夹的写入权限');
     }
     return handle;
+  }
+
+  async function selectedDirectory(settings) {
+    if (settings.destination !== 'directory') return null;
+    directoryAccess ??= accessDirectory().finally(() => { directoryAccess = undefined; });
+    return directoryAccess;
   }
 
   function startDownload(root, button) {
@@ -1519,23 +1604,32 @@
       return;
     }
     const remote = settings.destination === 'remote';
-    if (remote) {
+    let uploadSettings;
+    let uploadError;
+    if (remote || settings.backgroundUpload) {
       try {
-        settings = { ...settings, remote: configuredWebdav() };
+        uploadSettings = { ...settings, destination: 'remote', remote: configuredWebdav(settings.device) };
+        if (remote) settings = uploadSettings;
       } catch (error) {
-        notify('上传未开始', [error.message]);
-        return;
+        if (remote) {
+          notify('上传未开始', [error.message]);
+          return;
+        }
+        uploadError = error.message;
       }
     }
     active.add(id);
-    button.disabled = true;
-    button.setAttribute('aria-busy', 'true');
+    if (button) {
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+    }
     const directoryPromise = selectedDirectory(settings).then(handle => ({ handle }), error => ({ error }));
     queue = queue.then(async () => {
       const { handle, error } = await directoryPromise;
       if (error) throw error;
       if (settings.feedback) notify(site === 'pixiv' ? '正在读取 Pixiv 作品…' : '正在读取帖子媒体…', [], true);
       const { posts, warnings } = await resolve();
+      if (uploadError) warnings.push('WebDAV 后台上传未开始：' + uploadError);
       if (handle && directorySaveFailed) warnings.push('浏览器未能记住所选文件夹，重新打开页面后需再选。');
       const jobs = posts.flatMap((post, layer) => post.media.map((item, position) =>
         ({ post, layer, item, position })).filter(({ item }) => settings[item.kind]));
@@ -1547,10 +1641,27 @@
       let requested = 0;
       let failures = 0;
       const paths = new Set();
+      const uploads = [];
+      const mirror = !remote && uploadSettings && {
+        settings: uploadSettings,
+        paths: new Set(),
+        enqueue(path, upload) {
+          const result = uploadQueue.then(async () => {
+            try {
+              const saved = await upload();
+              return { saved: true, warning: saved.warning };
+            } catch (error) {
+              return { saved: false, warning: filenameOf(path) + '：' + error.message };
+            }
+          });
+          uploadQueue = result;
+          uploads.push(result);
+        },
+      };
       for (const [index, job] of jobs.entries()) {
         if (settings.feedback) notify('正在处理 ' + (index + 1) + '/' + jobs.length + ' 项媒体…', [], true);
         try {
-          const result = await saveMedia(job, posts[0], settings, handle, paths);
+          const result = await saveMedia(job, posts[0], settings, handle, paths, mirror);
           if (result.state === 'saved') saved++;
           else requested++;
           if (result.warning) warnings.push(result.warning);
@@ -1564,13 +1675,24 @@
       if (saved) parts.push((remote ? '已上传 ' : '已保存 ') + saved + ' 项媒体');
       if (requested) parts.push('已提交 ' + requested + ' 项，请查看 Chrome 下载记录');
       if (failures) parts.push(failures + ' 项失败');
+      if (uploads.length) {
+        parts.push('已排队上传 ' + uploads.length + ' 项');
+        void Promise.all(uploads).then(results => {
+          const uploaded = results.filter(result => result.saved).length;
+          const notes = results.map(result => result.warning).filter(Boolean);
+          const summary = 'WebDAV 已上传 ' + uploaded + '/' + results.length + ' 项';
+          if (settings.feedback || notes.length) notify(summary, notes);
+        });
+      }
       if (settings.feedback || warnings.length) notify(parts.join('，'), warnings);
     }).catch(error => {
       if (error.name !== 'AbortError') notify(remote ? '上传未开始' : '下载未开始', [error.message]);
     }).finally(() => {
       active.delete(id);
-      button.disabled = false;
-      button.removeAttribute('aria-busy');
+      if (button) {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+      }
     });
   }
 
@@ -1662,7 +1784,7 @@
   function openSettings() {
     if (settingsDialog?.open) return;
     ensureStyles();
-    const settings = { ...options(), device: GM_getValue(REMOTE_DEVICE, '') };
+    const settings = options();
     let pickedDirectory;
     const dialog = element('dialog');
     dialog.className = 'xmd-dialog xmd-settings' + (darkMode() ? ' xmd-dark' : '');
@@ -1723,6 +1845,14 @@
     const folder = field(locationGroup, 'folder', 'Chrome 子文件夹模板（相对于 Chrome 下载目录）');
     folder.placeholder = '留空直接保存到 Chrome 下载目录';
     folder.maxLength = 320;
+    const folderControls = element('div');
+    folderControls.className = 'xmd-folder-controls';
+    const chosen = element('small');
+    chosen.setAttribute('role', 'status');
+    const pick = element('button', '选择文件夹…');
+    pick.type = 'button';
+    folderControls.append(pick, chosen);
+    locationGroup.append(folderControls);
     const directoryFolder = field(locationGroup, 'directoryFolder', '本地子文件夹模板（相对于所选文件夹）');
     directoryFolder.placeholder = '留空直接保存到所选文件夹';
     directoryFolder.maxLength = 320;
@@ -1736,26 +1866,26 @@
     downloadMode.textContent = (browserApi ? '当前使用 Tampermonkey 的浏览器 API 下载模式。'
       : '子文件夹、询问保存位置和重名处理需要浏览器 API 下载模式。' + browserDownloadHelp) +
       ' 若提示扩展名受限，请在「' + whitelistSetting + '」添加对应扩展名并保存。';
-    locationGroup.append(locationHelp);
-    const pick = element('button', embeddedDirectoryBlocked ? '在独立页面选择本地文件夹…' : '选择本地文件夹…');
-    pick.type = 'button';
-    const chosen = element('small');
-    chosen.setAttribute('role', 'status');
-    const picker = element('div');
-    picker.className = 'xmd-picker';
-    picker.append(pick, chosen);
-    controls.directoryFolder.label.before(picker);
-    const warning = element('small');
+    const preview = element('output');
+    locationGroup.append(locationHelp, preview);
+    const warning = element('small', '如果下载目录本身叫 Chrome，请去掉模板开头的 Chrome/。');
     warning.setAttribute('role', 'status');
-    warning.textContent = '已包含 Chrome/。如果下载目录本身叫 Chrome，请去掉这一层。';
-    controls.folder.label.after(warning);
-    const remote = optionGroup(locationGroup, '远程服务器');
+    const help = element('details');
+    help.append(element('summary', 'Tampermonkey 下载设置'), downloadMode);
+    help.open = !browserApi;
+    controls.folder.label.after(warning, help);
+    const device = field(locationGroup, 'device', '本机设备名（各站点共用）');
+    device.placeholder = '例如 desktop-windows';
+    device.maxLength = 80;
+    locationGroup.append(element('small', '设备名会加在文件名前。也可用 %device% 指定位置。'));
+    const backgroundUpload = field(locationGroup, 'backgroundUpload', '本地保存后上传到 WebDAV（各站点共用）', 'checkbox');
+    const remote = optionGroup(locationGroup, 'WebDAV');
     const remoteFolder = field(remote, 'remoteFolder', '远程子文件夹模板');
     remoteFolder.placeholder = defaults.remoteFolder;
     remoteFolder.maxLength = 320;
-    const device = field(remote, 'device', '本机设备名（各站点共用）');
-    device.placeholder = '例如 desktop-windows';
-    device.maxLength = 80;
+    const uploadHelp = element('small', '后台上传在当前标签页运行。请等上传结束后再关闭或刷新页面。');
+    const remotePreview = element('output');
+    remote.append(remotePreview, uploadHelp);
     const check = element('button', '检查连接');
     check.type = 'button';
     const connection = element('small');
@@ -1781,8 +1911,10 @@
       controls.folder.label.hidden = !browser;
       controls.directoryFolder.label.hidden = !custom;
       controls.saveAs.label.hidden = help.hidden = !browser;
-      picker.hidden = !custom;
-      remote.hidden = !uploading;
+      folderControls.hidden = !custom;
+      controls.backgroundUpload.label.hidden = uploading;
+      remote.hidden = !uploading && !backgroundUpload.checked;
+      remotePreview.hidden = uploadHelp.hidden = uploading || !backgroundUpload.checked;
       controls.conflict.label.hidden = uploading;
       conflict.querySelector('option[value="prompt"]').disabled = custom;
       if (custom && conflict.value === 'prompt') {
@@ -1792,9 +1924,9 @@
         conflict.value = 'prompt';
         restorePrompt = false;
       }
-      chosen.textContent = embeddedDirectoryBlocked ? '在独立动态页面使用本地文件夹。'
-        : pickedDirectory ? '保存后使用「' + pickedDirectory.name + '」'
-        : directory ? '当前已选 ' + directory.name + (directorySaveFailed ? '（仅本页可用）' : '')
+      pick.textContent = pickedDirectory || directory ? '更改文件夹…' : '选择文件夹…';
+      chosen.textContent = pickedDirectory ? '待保存的文件夹：' + pickedDirectory.name
+        : directory ? '当前文件夹：' + directory.name + (directorySaveFailed ? '（仅本页可用）' : '')
         : '尚未选择文件夹。点击下载时会提示选择。';
       locationHelp.textContent = custom
         ? '用 / 分隔子文件夹，下载时自动创建。浏览器按站点记住所选文件夹。'
@@ -1803,11 +1935,6 @@
         : '只填下载目录下的相对路径，例如 ' + defaults.folder + '/%author%。留空直接保存到下载目录。';
     };
     pick.addEventListener('click', async () => {
-      if (embeddedDirectoryBlocked) {
-        const id = biliId(location.href);
-        GM_openInTab((id ? biliOpusUrl(id) : 'https://www.bilibili.com/') + BILI_DIRECTORY_SETTINGS, { active: true });
-        return;
-      }
       try {
         pickedDirectory = await chooseDirectory();
         updateDirectory();
@@ -1816,11 +1943,6 @@
         if (error.name !== 'AbortError') chosen.textContent = '无法选择文件夹：' + error.message;
       }
     });
-    const help = element('details');
-    help.append(element('summary', 'Tampermonkey 下载设置'), downloadMode);
-    help.open = !browserApi;
-    const preview = element('output');
-    locationGroup.append(preview, help);
     updateDirectory();
 
     const media = optionGroup(right, '下载范围');
@@ -1858,22 +1980,22 @@
         const live = mediaGroup('实况照片', 'live', '下载实况照片的动态部分', ['MP4']);
         live.append(element('small', '静态照片由「图片」设置控制。动态部分单独保存为 MP4。'));
       }
-      field(videos, 'quality', site === 'x' ? '画质（视频和动图共用）' : '画质（视频和实况片段共用）', 'select', [
+      field(videos, 'quality', { x: '画质（视频和动图共用）', xhs: '画质（视频和实况片段共用）' }[site] || '视频画质', 'select', [
         ['best', '优先最高码率'], ['720', '优先约 720p 或更低'], ['small', '优先较小的版本'],
       ]);
-      field(videos, 'videoJson', site === 'x' ? '为视频和动图另存 JSON' : '为视频和实况片段另存 JSON', 'checkbox');
+      field(videos, 'videoJson', { x: '为视频和动图另存 JSON', xhs: '为视频和实况片段另存 JSON' }[site] || '为视频另存 JSON', 'checkbox');
     } else {
       media.append(element('small', 'B 站当前支持动态和图文中的图片。视频稿件下载不在当前支持范围内。'));
     }
-    if (site === 'x') {
-      const quotes = optionGroup(right, 'X 引用帖');
-      field(quotes, 'quoteDepth', '引用深度（0 仅下载当前帖）', 'number').min = 0;
+    if (site === 'x' || site === 'weibo') {
+      const quotes = optionGroup(right, site === 'x' ? 'X 引用帖' : '微博转发');
+      field(quotes, 'quoteDepth', (site === 'x' ? '引用' : '转发') + '深度（0 仅下载当前帖）', 'number').min = 0;
       controls.quoteDepth.input.max = 5;
       controls.quoteDepth.input.required = true;
-      field(quotes, 'attribution', '引用媒体的命名及通用元数据', 'select', [
+      field(quotes, 'attribution', (site === 'x' ? '引用' : '转发') + '媒体的命名及通用元数据', 'select', [
         ['source', '使用媒体所属帖的信息'], ['outer', '使用外层帖的信息，同时保留来源字段'],
       ]);
-      field(quotes, 'lookup', '页面数据不完整时查询 X 的公开嵌入服务', 'checkbox');
+      field(quotes, 'lookup', site === 'x' ? '页面数据不完整时查询 X 的公开嵌入服务' : '下载时读取微博正文数据', 'checkbox');
     }
     const naming = optionGroup(left, '文件名');
     const template = field(naming, 'filename', '文件名模板', 'textarea');
@@ -1884,7 +2006,7 @@
     template.maxLength = 420;
     const parts = element('div');
     parts.className = 'xmd-template-parts';
-    for (const key of ['date', site === 'x' ? 'handle' : 'author', 'postid', 'index', 'ext']) {
+    for (const key of ['device', 'date', site === 'x' ? 'handle' : 'author', 'postid', 'index', 'ext']) {
       const part = element('button', '%' + key + '%');
       part.type = 'button';
       part.title = '插入' + fields[key];
@@ -1923,6 +2045,7 @@
       x: '时间线和图片查看器：下载按钮位于分享按钮旁。右键下载按钮可打开设置。',
       bili: '动态列表：下载按钮位于操作栏。图文详情：下载按钮位于侧边工具栏。右键下载按钮可打开设置。',
       xhs: '笔记详情：下载按钮位于分享按钮旁。图片预览：带 all 标记的按钮下载整篇笔记。右键下载按钮可打开设置。',
+      weibo: '帖子和视频的操作栏均有下载按钮。展开图片后，带 all 标记的按钮可下载整条微博。右键下载按钮可打开设置。',
       pixiv: '作品和小说详情页：下载按钮位于页面右下角。右键下载按钮可打开设置。',
     }[site]));
     if (site === 'x') field(ui, 'button', '显示下载按钮', 'select', [
@@ -1949,11 +2072,12 @@
       return parsed;
     }
 
-    function saveSettings({ device, ...values }) {
+    function saveSettings({ device, backgroundUpload, ...values }) {
       if (Object.hasOwn(values, 'folder')) values.browserFolderVersion = 1;
       if (oldFilenameTemplates[site] && Object.hasOwn(values, 'filename')) values.filenameTemplateVersion = 1;
       GM_setValue(SETTINGS, { ...GM_getValue(SETTINGS, {}), ...values });
       if (device !== settings.device) GM_setValue(REMOTE_DEVICE, device);
+      if (backgroundUpload !== settings.backgroundUpload) GM_setValue(REMOTE_UPLOAD, backgroundUpload);
       scheduleScan();
     }
 
@@ -1971,7 +2095,7 @@
         postid: '1987654321000000000', sourceid: '1987654321000000000', medianame: 'ExampleImage',
         postname: '示例帖子正文首行', type: 'photo', index: 2, index2: '02', total: 4,
         photoindex: 2, photototal: 4, mediaindex: 2, mediatotal: 4, layer: 0, ext: 'jpg', platform: siteNames[site], assetindex: 2,
-        device: current.destination === 'remote' ? device.value.trim() : '' };
+        device: device.value.trim() };
       if (site === 'pixiv' && pixivRoute(new URL(location.href))?.type === 'novel') {
         Object.assign(demo, { type: 'novel', ext: current.novelFormat, postname: '示例小说标题',
           index: 1, index2: '01', total: 1, photoindex: '', photototal: 0, mediaindex: 1, mediatotal: 1, assetindex: 1 });
@@ -1981,6 +2105,9 @@
         : 'Chrome 下载目录';
       warning.hidden = current.destination !== 'browser' || !/^Chrome\//i.test(folder.value);
       preview.textContent = '示例保存位置：' + base + '/' + filePath(demo, current);
+      if (!remotePreview.hidden) {
+        remotePreview.textContent = '后台上传示例：WebDAV 目录/' + filePath(demo, { ...current, destination: 'remote' });
+      }
       if (current.destination === 'browser' && (current.saveAs || current.conflict === 'prompt')) {
         preview.textContent += '（保存对话框中可更改最终位置）';
       }
@@ -2000,7 +2127,7 @@
     for (const [key, control] of Object.entries(controls)) {
       control.input.addEventListener('input', () => {
         control.error.hidden = status.hidden = true;
-        if (key === 'destination') updateDirectory();
+        if (key === 'destination' || key === 'backgroundUpload') updateDirectory();
         if (key === 'conflict') restorePrompt = false;
         if (key === 'device') connection.textContent = '';
         refreshPreview();
@@ -2009,7 +2136,7 @@
     refreshPreview();
     reset.addEventListener('click', () => {
       for (const [key, { input, type, error }] of Object.entries(controls)) {
-        if (key === 'device') continue;
+        if (key === 'device' || key === 'backgroundUpload') continue;
         if (type === 'checkbox') input.checked = defaults[key];
         else input.value = key === 'metadata' ? JSON.stringify(defaults.metadata, null, 2) : defaults[key];
         error.hidden = true;
@@ -2037,7 +2164,7 @@
         }
       }
       values.device = values.device.trim();
-      if (values.destination === 'remote') {
+      if (values.destination === 'remote' || values.backgroundUpload) {
         try { configuredWebdav(values.device); } catch (error) {
           status.textContent = error.message;
           status.hidden = false;
@@ -2051,13 +2178,9 @@
     });
 
     dialog.append(header, form);
-    const host = element('div');
-    host.attachShadow({ mode: 'open' }).append(style.cloneNode(true), dialog);
-    dialog.addEventListener('close', () => host.remove(), { once: true });
-    document.body.append(host);
     settingsDialog = dialog;
-    dialog.showModal();
-    if (!embeddedDirectoryBlocked) restoreDirectory().then(() => {
+    showIsolatedDialog(dialog);
+    restoreDirectory().then(() => {
       if (!dialog.open) return;
       updateDirectory();
       refreshPreview();
@@ -2310,7 +2433,7 @@
     ]);
   }
 
-  async function savePixivNovel(post, settings, handle) {
+  async function savePixivNovel(post, settings, handle, mirror) {
     const format = settings.novelFormat === 'txt' ? 'txt' : 'epub';
     const ebook = format === 'epub';
     const novel = post.novel;
@@ -2327,6 +2450,7 @@
     const path = filePath(values, settings);
     const images = new Map();
     const assets = [];
+    const mirrorImages = [];
     const warnings = [];
     const artworkPages = new Map();
     let index = 0;
@@ -2350,8 +2474,8 @@
         const metadataValues = contextFor({ ...post, media: [item] }, post, 0, item, photo.source, 0, settings);
         Object.assign(metadataValues, { index, assetindex: index, mediaindex: index, photoindex: index, total: references.size,
           mediatotal: references.size, photototal: references.size, index2: String(index).padStart(2, '0') });
-        const imagePath = ebook ? 'images/' + index + '.' + photo.source.ext
-          : path.slice(0, -4) + '_' + item.imageRole + '-' + index + '.' + photo.source.ext;
+        const imageSuffix = '_' + item.imageRole + '-' + index + '.' + photo.source.ext;
+        const imagePath = ebook ? 'images/' + index + '.' + photo.source.ext : path.slice(0, -4) + imageSuffix;
         metadataValues.filename = filenameOf(imagePath);
         const output = await photoOutput(photo, metadataValues, settings);
         if (ebook && !['jpg', 'png', 'gif', 'webp'].includes(photo.source.ext)) throw new Error('EPUB 不支持此图片格式');
@@ -2363,6 +2487,7 @@
           const saved = await saveFile(output.payload, imagePath, settings, handle);
           metadataValues.filename = filenameOf(saved.path);
           images.set(key, metadataValues.filename);
+          if (mirror) mirrorImages.push({ key, imageSuffix, output, metadataValues });
           if (output.sidecar || settings.destination === 'remote') {
             await saveMetadata(output.sidecar ? renderMetadata(metadataValues, settings) : {},
               saved.path, settings, handle);
@@ -2373,14 +2498,33 @@
         warnings.push(key + '：' + error.message);
       }
     }
-    const cover = images.get('cover');
-    const payload = ebook ? await pixivEpub(post, tokens, images, assets, cover)
-      : new Blob([[post.title, '作者：' + post.author, '来源：' + post.url,
+    const textFile = (imageNames) => {
+      const cover = imageNames.get('cover');
+      return new Blob([[post.title, '作者：' + post.author, '来源：' + post.url,
         ...(post.time ? ['发布日期：' + post.time] : []),
         ...(post.tags.length ? ['标签：' + post.tags.join('、')] : []),
         ...(cover ? ['封面：' + cover] : []), ...(post.text ? ['', post.text] : []),
-        '', novelBody(tokens, images, false).content].join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
+        '', novelBody(tokens, imageNames, false).content].join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
+    };
+    const payload = ebook ? await pixivEpub(post, tokens, images, assets, images.get('cover')) : textFile(images);
     const saved = await saveFile(payload, path, settings, handle);
+    if (mirror) {
+      const remotePath = mediaPath(values, mirror.settings, mirror.paths);
+      mirror.enqueue(path, async () => {
+        const remoteImages = new Map();
+        const remoteWarnings = [];
+        for (const { key, imageSuffix, output, metadataValues } of mirrorImages) {
+          const image = await savePreparedMedia(output.payload, remotePath.slice(0, -4) + imageSuffix,
+            metadataValues, mirror.settings, null, output.sidecar);
+          remoteImages.set(key, filenameOf(image.path));
+          if (image.warning) remoteWarnings.push(image.warning);
+        }
+        const book = await savePreparedMedia(ebook ? payload : textFile(remoteImages), remotePath,
+          values, mirror.settings, null, false);
+        if (book.warning) remoteWarnings.push(book.warning);
+        return { warning: remoteWarnings.join('\n') };
+      });
+    }
     if (settings.destination === 'remote') {
       try {
         await saveMetadata({}, saved.path, settings, handle);
@@ -2437,6 +2581,20 @@
     if (url?.protocol !== 'https:' || url.username || url.password || url.port) return null;
     const pixiv = pixivRoute(url);
     if (pixiv) return new URL(pixivUrl(pixiv.type, pixiv.id));
+    const weibo = weiboRoute(url);
+    if (weibo) return new URL(weibo.url);
+    const weiboVideo = weiboVideoId(url);
+    if (weiboVideo) return new URL('/tv/show/' + weiboVideo, 'https://weibo.com');
+    if (['weibo.com', 'www.weibo.com'].includes(url.hostname) && /^\/u\/\d+\/?$/.test(url.pathname)) {
+      return new URL(url.pathname.replace(/\/$/, ''), 'https://weibo.com');
+    }
+    if (url.hostname === 's.weibo.com' && url.pathname === '/weibo' && url.searchParams.get('q')) {
+      const result = new URL('/weibo', url.origin);
+      for (const key of ['q', 'type', 'xsort', 'timescope']) {
+        if (url.searchParams.has(key)) result.searchParams.set(key, url.searchParams.get(key));
+      }
+      return result;
+    }
     if (inDomain(url.hostname, 'xiaohongshu.com')) {
       const id = noteId(url.pathname);
       if (!id && !/^\/(?:explore|search_result|user\/profile\/[a-f0-9]{24})\/?$/i.test(url.pathname)) return null;
@@ -2725,6 +2883,10 @@
   function otherApi(value) {
     const url = asUrl(value?.url || value);
     if (!url || !/^https:$/.test(url.protocol)) return false;
+    if (site === 'weibo') {
+      return ['weibo.com', 'www.weibo.com'].includes(url.hostname) &&
+        /^\/ajax\/(?:feed\/(?:unreadfriendstimeline|friendstimeline|groupstimeline)|statuses\/(?:mymblog|show))$/.test(url.pathname);
+    }
     return site === 'bili' ? url.hostname === 'api.bilibili.com' &&
       /^\/x\/polymer\/web-dynamic\//.test(url.pathname)
       : inDomain(url.hostname, 'xiaohongshu.com') &&
@@ -2737,6 +2899,10 @@
       for (const item of Array.isArray(data?.items) ? data.items : [data?.item, data?.dynamic, data]) {
         rememberOther(biliPost(item));
       }
+    } else if (site === 'weibo') {
+      const data = response?.data || response;
+      const posts = data?.statuses || data?.list || [data];
+      if (Array.isArray(posts)) for (const post of posts) rememberOther(weiboPost(post));
     } else {
       const data = response?.data || response;
       for (const item of Array.isArray(data?.items) ? data.items : [data]) {
@@ -2747,6 +2913,7 @@
   }
 
   function readInitialState() {
+    if (site === 'weibo') return;
     const state = page.__INITIAL_STATE__ || page.__INITIAL_DATA__;
     if (!state || initialState === state) return;
     initialState = state;
@@ -2856,6 +3023,169 @@
     };
   }
 
+  const weiboCards = 'article.woo-panel-main,.card-wrap[mid]';
+  const weiboRetweet = '.retweet,.card-comment';
+  const weiboPhotos = '.picture .woo-picture-main img,[class*="_showPictureViewer_"] img[class*="_pic_"],.media-piclist img';
+  const weiboVideos = 'video,.media-video,a[href^="https://video.weibo.com/show"]';
+
+  function weiboRoute(value) {
+    const url = asUrl(value);
+    if (!url || !['weibo.com', 'www.weibo.com'].includes(url.hostname) || url.protocol !== 'https:' ||
+        url.username || url.password || url.port) return null;
+    const match = url.pathname.match(/^\/(\d+)\/([a-z0-9]+)\/?$/i);
+    if (!match) return null;
+    const [, authorId, id] = match;
+    return { id, authorId, url: 'https://weibo.com/' + authorId + '/' + id };
+  }
+
+  function weiboVideoId(url) {
+    const value = url.hostname === 'video.weibo.com' && url.pathname === '/show' ? url.searchParams.get('fid') :
+      ['weibo.com', 'www.weibo.com'].includes(url.hostname) && url.pathname.match(/^\/tv\/show\/([^/]+)\/?$/)?.[1];
+    return /^\d+:\d+$/.test(value || '') ? value : '';
+  }
+
+  function weiboImage(value, original, idHint = '') {
+    const preview = allowedAsset(value, 'sinaimg.cn');
+    const supplied = allowedAsset(original, 'sinaimg.cn');
+    const url = preview || supplied;
+    const match = url?.pathname.match(/^\/[\w.]+\/([a-z0-9]+)\.(jpe?g|png|webp|gif|avif)$/i);
+    if (!match) return null;
+    const full = supplied || new URL('/large/' + url.pathname.split('/').at(-1), url);
+    const ext = full.pathname.match(/\.([a-z]+)$/i)?.[1].toLowerCase() || 'jpg';
+    return { kind: 'photo', id: idHint || match[1], photo: url.href,
+      source: { url: full.href, ext: ext === 'jpeg' ? 'jpg' : ext } };
+  }
+
+  function weiboPicture(data, id) {
+    return weiboImage(data?.bmiddle?.url || data?.thumbnail?.url || data?.url,
+      data?.largest?.url || data?.original?.url || data?.large?.url, id);
+  }
+
+  function weiboVideo(info, direct = '') {
+    const media = info?.media_info || info;
+    const sources = (media?.playback_list || []).map(entry => entry.play_info)
+      .filter(entry => entry?.mime === 'video/mp4');
+    const variants = new Map();
+    for (const entry of [...sources, ...[media?.mp4_hd_url, media?.mp4_sd_url, media?.stream_url_hd,
+      media?.stream_url, direct].filter(Boolean).map(url => ({ url }))]) {
+      const url = allowedAsset(entry.url, 'weibocdn.com') || allowedAsset(entry.url, 'sinaimg.cn') ||
+        allowedAsset(entry.url, 'miaopai.com') || allowedAsset(entry.url, 'weibo.com');
+      if (!url || (!entry.mime && !/\.mp4$/i.test(url.pathname)) || variants.has(url.href)) continue;
+      variants.set(url.href, { url: url.href, bitrate: Number(entry.bitrate) || 0, ext: 'mp4',
+        pixels: (Number(entry.width) || 0) * (Number(entry.height) || 0) });
+    }
+    return { kind: 'video', id: info?.object_id || info?.page_id || info?.oid || '',
+      variants: [...variants.values()] };
+  }
+
+  function weiboPost(data) {
+    const authorId = numeric(data?.user?.idstr, data?.user?.id);
+    const numericId = numeric(data?.idstr, data?.mid, data?.id);
+    const id = data?.mblogid || numericId;
+    const route = weiboRoute('https://weibo.com/' + authorId + '/' + id);
+    if (!route) return null;
+    const original = weiboPost(data.retweeted_status);
+    const media = [];
+    for (const entry of data.mix_media_info?.items || []) {
+      if (entry.type === 'pic') media.push(weiboPicture(entry.data, entry.data?.pic_id || entry.id));
+      if (entry.type === 'video') media.push(weiboVideo(entry.data));
+    }
+    for (const photoId of data.pic_ids || Object.keys(data.pic_infos || {})) {
+      media.push(weiboPicture(data.pic_infos?.[photoId], photoId));
+    }
+    // Forwarded video data can be repeated on the forwarding post.
+    if (!media.some(item => item?.kind === 'video') && data.page_info?.media_info) {
+      const video = weiboVideo(data.page_info);
+      if (!original?.media.some(item => item.kind === 'video' &&
+          ((video.id && item.id === video.id) || item.variants.some(a => video.variants.some(b => a.url === b.url))))) {
+        if (video.variants.length || data.page_info.object_type === 'video') media.push(video);
+      }
+    }
+    return {
+      ...route, numericId, platform: 'weibo', author: data.user.screen_name || '', time: published(data.created_at),
+      text: data.text_raw || '', textComplete: typeof data.text_raw === 'string' && !data.isLongText,
+      media: uniqueAssets(media), original,
+    };
+  }
+
+  function weiboDomPost(card) {
+    const quoted = card.querySelector(weiboRetweet);
+    function read(root, forwarded) {
+      const own = node => !forwarded ? !node.closest(weiboRetweet) : node.closest(weiboRetweet) === root;
+      const find = selector => [...root.querySelectorAll(selector)].find(own);
+      const date = [...root.querySelectorAll('header a[href],a[class*="_time_"],.from a[href]')]
+        .find(node => own(node) && weiboRoute(node.href));
+      const route = date && weiboRoute(date.href);
+      if (!route) return null;
+      const text = forwarded ? find('.wbpro-feed-reText,.txt[node-type="feed_list_reason"]') :
+        find('.wbpro-feed-ogText,.txt[node-type="feed_list_content_full"]') || find('.txt[node-type="feed_list_content"]');
+      const photos = [...root.querySelectorAll(weiboPhotos)].filter(own)
+        .map(image => weiboImage(imageAt(image)));
+      const videos = [...root.querySelectorAll('video')].filter(own)
+        .map(video => weiboVideo(null, video.currentSrc || video.src || video.querySelector('source')?.src));
+      if (!videos.length && find(weiboVideos)) videos.push(weiboVideo(null));
+      const author = find(forwarded ? '.wbpro-feed-reText a[href*="/u/"],.card-comment .name,.name' :
+        'header a[class*="_name_"],.info .name');
+      return {
+        ...route, platform: 'weibo', author: author?.textContent.trim().replace(/^@/, '') || '',
+        time: domTime(date), text: (text?.innerText || text?.textContent || '').trim(),
+        textComplete: Boolean(text && !text.querySelector('[action-type="fl_unfold"],[class*="_expand_"]')),
+        media: uniqueAssets([...photos, ...videos]),
+      };
+    }
+    const post = read(card, false);
+    return post && { ...post, original: quoted ? read(quoted, true) : null };
+  }
+
+  function mergeWeiboPost(data, dom) {
+    if (!data || !dom || (data.id !== dom.id && data.numericId !== dom.id)) return data || dom;
+    const photos = new Map(dom.media.filter(item => item.kind === 'photo').map(item => [item.id, item]));
+    const videoCount = data.media.filter(item => item.kind === 'video').length;
+    const player = dom.media.find(item => item.kind === 'video' && item.variants.length);
+    const media = data.media.map(item => {
+      const photo = item.kind === 'photo' && photos.get(item.id);
+      if (photo) return { ...item, photo: photo.photo, renderedPhoto: photo.photo };
+      if (item.kind === 'video' && videoCount === 1 && !item.variants.length && player) {
+        return { ...item, variants: player.variants };
+      }
+      return item;
+    }).concat(dom.media.filter(item => item.kind === 'photo' || !videoCount));
+    return { ...data, author: data.author || dom.author, time: data.time || dom.time,
+      text: data.textComplete ? data.text : dom.textComplete ? dom.text : data.text || dom.text,
+      textComplete: data.textComplete || dom.textComplete, media: uniqueAssets(media),
+      original: mergeWeiboPost(data.original, dom.original) };
+  }
+
+  async function resolveWeibo(dom, settings) {
+    let data = otherPosts.get(dom.id);
+    const warnings = [];
+    if (settings.lookup) {
+      const url = new URL('/ajax/statuses/show', dom.url);
+      url.search = new URLSearchParams({ id: dom.id, locale: 'zh-CN', isGetLongText: 'true' });
+      const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+      try {
+        const response = location.origin === url.origin
+          ? await page.fetch(url.href, { headers, signal: AbortSignal.timeout(12000) }).then(result => {
+            if (!result.ok) throw new Error('HTTP ' + result.status);
+            return result.json();
+          })
+          : await request(url.href, 'json', 12000, headers, false);
+        const fresh = weiboPost(response);
+        if (!fresh || (fresh.id !== dom.id && fresh.numericId !== dom.id)) throw new Error('未返回当前微博');
+        data = fresh;
+      } catch {
+        if (!data) warnings.push('未能读取微博正文数据，已使用当前页面的媒体。');
+      }
+    }
+    const posts = [];
+    let post = mergeWeiboPost(data, dom);
+    while (post && posts.length <= settings.quoteDepth && !posts.some(entry => entry.id === post.id)) {
+      posts.push(post);
+      post = post.original;
+    }
+    return { posts, warnings };
+  }
+
   const nativeButtonStyles = [
     '.xmd-native{border:0;background:transparent;cursor:pointer;color:var(--xmd-native-color,inherit);display:inline-flex;align-items:center;justify-content:center;flex:none;gap:3px;padding:0;box-sizing:border-box;min-width:24px;min-height:24px;border-radius:6px;position:relative}',
     '.xmd-native svg{display:block;width:var(--xmd-native-size,20px);height:var(--xmd-native-size,20px);flex:none;fill:currentColor}',
@@ -2867,8 +3197,13 @@
     '.moment-card__footer .xmd-native{padding:3px 6px}',
     '.xmd-xhs-note{margin-inline-start:6px;width:28px;height:30px}',
     '.xmd-xhs-all{margin-inline-start:6px;width:32px;height:32px}',
-    '.xmd-xhs-all svg{transform:translateX(-1.5px)}',
-    '.xmd-xhs-all span{position:absolute;bottom:0;right:0;font:600 7px/1 system-ui;letter-spacing:.05em}',
+    '.xmd-xhs-all svg,.xmd-weibo-all svg{transform:translateX(-1.5px)}',
+    '.xmd-xhs-all span,.xmd-weibo-all span{position:absolute;bottom:0;right:0;font:600 7px/1 system-ui;letter-spacing:.05em}',
+    '.xmd-weibo-post,.xmd-weibo-all{--xmd-native-color:#808080;--xmd-native-size:18px;width:32px;height:30px;vertical-align:middle}',
+    '.xmd-weibo-all{margin-inline-start:8px}',
+    '.card-act>ul:has(>.xmd-weibo-slot){display:flex}',
+    '.card-act>ul:has(>.xmd-weibo-slot)>li{width:auto;flex:1}',
+    '.xmd-weibo-slot .xmd-native{width:100%;height:100%;min-height:30px;vertical-align:top}',
   ].join('\n');
   const xhsDownloadPath = 'M11.43 13.78a.9.9 0 0 0 1.17 0l3.49-3a.9.9 0 0 0-1.18-1.37l-2.01 1.73V3.9a.9.9 0 0 0-1.8 0v7.24L9.08 9.41a.9.9 0 0 0-1.16 1.37l3.51 3zM4.42 11.6a.91.91 0 0 0-1.82 0v4.5A4.93 4.93 0 0 0 7.55 21h9.1a4.93 4.93 0 0 0 4.95-4.9v-4.5a.91.91 0 0 0-1.82 0v4.5a3.12 3.12 0 0 1-3.13 3.1h-9.1a3.12 3.12 0 0 1-3.13-3.1z';
 
@@ -2882,7 +3217,7 @@
     const lifetime = 60_000;
     GM_setValue(key, { id, expires: Date.now() + lifetime });
     setTimeout(() => GM_deleteValue(key), lifetime);
-    GM_openInTab(biliOpusUrl(id) + '#xmd-download=' + token, { active: true });
+    window.open(biliOpusUrl(id) + '#xmd-download=' + token, '_blank', 'noopener,noreferrer');
   }
 
   function takeBiliDownload() {
@@ -2912,13 +3247,61 @@
     else notify('点击动态右侧的下载按钮，选择文件夹或允许访问后继续。', [], true);
   }
 
+  function requestBiliTab(request) {
+    GM_getTab(tab => {
+      const key = tab?.xmdBiliRequest;
+      if (typeof key !== 'string' || !key.startsWith(BILI_TAB_REQUEST)) {
+        // An embedded feed may load before its parent registers the tab channel.
+        if (request.type === 'settings') {
+          const id = biliId(location.href);
+          window.open((id ? biliOpusUrl(id) : 'https://www.bilibili.com/') + BILI_DIRECTORY_SETTINGS,
+            '_blank', 'noopener,noreferrer');
+        } else {
+          const settings = options();
+          if (settings.destination === 'directory') openBiliDownload(request.posts[0].id || biliId(location.href));
+          else enqueueNativeDownload(request.posts, null, settings);
+        }
+        return;
+      }
+      GM_setValue(key, request);
+    });
+  }
+
+  function enqueueNativeDownload(posts, button, settings) {
+    const key = posts[0].id || posts[0].media[0]?.id || 'current';
+    const warnings = [];
+    if (posts.some(post => !post.id)) warnings.push('作品编号未从页面取得，已按当前页面可用的媒体下载。');
+    enqueueDownload(site + ':' + key, button, settings, () =>
+      site === 'weibo' ? resolveWeibo(posts[0], settings) : { posts, warnings });
+  }
+
+  function registerMenus() {
+    if (!topLevel) return;
+    GM_registerMenuCommand(menu, openSettings);
+    GM_registerMenuCommand('清理或打开分享链接', openLinkTools);
+    if (site !== 'bili') return;
+    const key = BILI_TAB_REQUEST + crypto.randomUUID();
+    GM_addValueChangeListener(key, (_key, _previous, request, remote) => {
+      if (!remote || !request) return;
+      GM_deleteValue(key);
+      if (request.type === 'settings') openSettings();
+      if (request.type === 'download' && request.posts?.[0]?.platform === 'bili') {
+        enqueueNativeDownload(request.posts, null, options());
+      }
+    });
+    GM_getTab(tab => {
+      if (tab?.xmdBiliRequest?.startsWith(BILI_TAB_REQUEST)) GM_deleteValue(tab.xmdBiliRequest);
+      GM_saveTab({ ...tab, xmdBiliRequest: key });
+    });
+  }
+
   function attachNative(anchor, container, variant, resolve) {
     let button = container.querySelector('.xmd-native');
     if (!button) {
       button = element('button');
       button.type = 'button';
       button.className = 'xmd-native ' + variant;
-      const label = site === 'bili' ? '下载动态图片' : '下载整篇笔记媒体';
+      const label = { bili: '下载动态图片', xhs: '下载整篇笔记媒体', weibo: '下载整条微博媒体' }[site];
       button.title = label + '（右键打开设置）';
       button.setAttribute('aria-label', label);
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -2929,7 +3312,7 @@
       path.setAttribute('d', site === 'xhs' ? viewerIcon || xhsDownloadPath : viewerArrow + tray);
       svg.append(path);
       button.append(svg);
-      if (variant === 'xmd-xhs-all') {
+      if (variant === 'xmd-xhs-all' || variant === 'xmd-weibo-all') {
         const badge = element('span', 'all');
         badge.setAttribute('aria-hidden', 'true');
         button.append(badge);
@@ -2944,25 +3327,33 @@
           notify('未找到当前作品的媒体');
           return;
         }
-        const settings = options();
-        if (embeddedDirectoryBlocked && settings.destination === 'directory') {
-          if (event.isTrusted) openBiliDownload(posts[0].id || biliId(location.href));
+        if (biliTabOwner) {
+          if (event.isTrusted) requestBiliTab({ type: 'download', posts });
           return;
         }
-        const key = posts[0].id || posts[0].media[0]?.id || 'current';
-        const warnings = [];
-        if (posts.some(post => !post.id)) warnings.push('作品编号未从页面取得，已按当前页面可用的媒体下载。');
-        enqueueDownload(site + ':' + key, button, settings, () => ({ posts, warnings }));
+        const settings = options();
+        if (!topLevel && settings.destination === 'directory') {
+          notify('请在 B 站页面使用本地文件夹下载。');
+          return;
+        }
+        enqueueNativeDownload(posts, button, settings);
       });
       button.addEventListener('contextmenu', event => {
         event.preventDefault();
         event.stopPropagation();
-        openSettings();
+        if (topLevel) openSettings();
+        else if (biliTabOwner && event.isTrusted) requestBiliTab({ type: 'settings' });
+        else notify('请在 B 站页面打开下载设置。');
       });
       if (variant === 'xmd-bili-feed') {
         const slot = element('div');
         slot.className = 'bili-dyn-item__action xmd-bili-slot';
         if (anchor.offsetWidth) slot.style.inlineSize = anchor.offsetWidth + 'px';
+        slot.append(button);
+        anchor.after(slot);
+      } else if (site === 'weibo' && anchor.matches('li')) {
+        const slot = element('li');
+        slot.className = 'xmd-weibo-slot';
         slot.append(button);
         anchor.after(slot);
       } else anchor.after(button);
@@ -3007,7 +3398,54 @@
     }
   }
 
+  function scanWeibo() {
+    const videoId = weiboVideoId(asUrl(location.href));
+    if (videoId) {
+      const detail = document.querySelector('[class*="Detail_wrap_"]');
+      const bar = detail?.querySelector('[class*="Detail_tith4_"] > .woo-box-flex');
+      const date = detail?.querySelector('a[class*="Detail_date_"]');
+      if (bar?.lastElementChild && weiboRoute(date?.href) && document.querySelector('video.wbpv-tech')) {
+        attachNative(bar.lastElementChild, bar, 'xmd-weibo-post', () => {
+          const route = weiboRoute(date.href);
+          const player = document.querySelector('video.wbpv-tech');
+          if (!route || !player) return [];
+          return [{ ...route, platform: 'weibo', time: domTime(date), textComplete: false,
+            author: textAt(detail, '[class*="User_wrap_"] a'),
+            text: textAt(detail, '[class*="Detail_tith3_"]'),
+            media: [{ ...weiboVideo(null, player.currentSrc || player.src), id: videoId }],
+          }];
+        });
+      }
+    }
+    const { quoteDepth } = options();
+    for (const card of document.querySelectorAll(weiboCards)) {
+      const post = weiboDomPost(card);
+      const stored = post && otherPosts.get(post.id);
+      const hasMedia = post?.media.length || stored?.media.length ||
+        (quoteDepth > 0 && (post?.original?.media.length || stored?.original?.media.length));
+      if (!hasMedia) {
+        for (const button of card.querySelectorAll('.xmd-native')) {
+          (button.closest('.xmd-weibo-slot') || button).remove();
+        }
+        continue;
+      }
+      const resolve = () => [weiboDomPost(card)];
+      const footer = card.querySelector(':scope > footer,:scope > .card > .card-act');
+      const like = footer?.querySelector('.woo-like-main');
+      const anchor = like?.closest('li,[class*="_item_"]') || like;
+      if (anchor) attachNative(anchor, anchor.parentElement, 'xmd-weibo-post', resolve);
+      for (const toolbar of card.querySelectorAll('[class*="_toolbarSpin_"],.media-pic-zoom > .tab')) {
+        const tool = toolbar.lastElementChild;
+        if (tool && toolbar.getClientRects().length) attachNative(tool, toolbar, 'xmd-weibo-all', resolve);
+      }
+    }
+  }
+
   function scanOtherSite() {
+    if (site === 'weibo') {
+      scanWeibo();
+      return;
+    }
     readInitialState();
     if (site === 'bili') {
       scanBili(document);
@@ -3042,10 +3480,9 @@
 
   try { if (site !== 'pixiv') watchPageResponses(site === 'x' ? xApi : otherApi, site === 'x' ? captureJson : captureOther); }
   catch (error) { console.debug('[聚合媒体下载]', error); }
-  GM_registerMenuCommand(menu, openSettings);
-  GM_registerMenuCommand('清理或打开分享链接', openLinkTools);
+  registerMenus();
   function start() {
-    if (!embeddedDirectoryBlocked && options().destination === 'directory') restoreDirectory();
+    if (topLevel && options().destination === 'directory') restoreDirectory();
     if (site === 'bili' && topLevel) {
       pendingBiliDownload = takeBiliDownload();
       if (location.hash === BILI_DIRECTORY_SETTINGS) {
