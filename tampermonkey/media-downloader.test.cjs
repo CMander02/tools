@@ -279,6 +279,36 @@ test('a standalone Bilibili download only resumes once for the requested post', 
   assert.equal(open(id).takeBiliDownload(), '');
 });
 
+test('Weibo sends its site referrer for original images and preview fallbacks', async () => {
+  const original = 'https://wx1.sinaimg.cn/large/photo1.jpg';
+  const preview = 'https://wx1.sinaimg.cn/bmiddle/photo1.jpg';
+  for (const [host, useOriginal, expected] of [
+    ['weibo.com', true, [original]],
+    ['www.weibo.com', false, [preview]],
+    ['s.weibo.com', true, [original, preview]],
+  ]) {
+    const requests = [];
+    const api = load(host, 'browser', {
+      GM_xmlhttpRequest: details => {
+        requests.push(details);
+        if (requests.length < expected.length) return details.onload({ status: 403 });
+        details.onload({ status: 200, response: new Blob([Uint8Array.of(255, 216, 255, 217)]) });
+      },
+    });
+    const post = api.weiboPost({ user: { idstr: '10' }, mblogid: 'Ab9',
+      pic_infos: { photo1: { bmiddle: { url: preview }, largest: { url: original } } } });
+    const config = { ...api.options(), original: useOriginal, metadataMode: 'off' };
+    await api.saveMedia({ post, item: post.media[0], layer: 0, position: 0 }, post, config, null, new Set());
+    assert.deepEqual(requests.map(request => request.url), expected);
+    for (const request of requests) {
+      assert.equal(request.headers?.Referer, 'https://weibo.com/');
+      assert.equal(request.anonymous, true);
+    }
+    assert.equal(api.downloads.length, 1);
+    assert.equal(api.downloads[0].url.type, 'image/jpeg');
+  }
+});
+
 test('Weibo mixed posts retain original images and video choices without duplicating the forwarded video', async () => {
   const api = load('weibo.com');
   const picture = { pic_id: 'photo1', bmiddle: { url: 'https://wx1.sinaimg.cn/bmiddle/photo1.jpg' } };

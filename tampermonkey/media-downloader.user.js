@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         聚合媒体下载
 // @namespace    https://github.com/CMander02/tools
-// @version      1.6.2
+// @version      1.6.3
 // @description  下载 X、B 站动态、小红书、微博和 Pixiv 的媒体。支持分站目录、设备命名、图片元数据和 WebDAV 后台上传。
 //
 // @homepageURL  https://github.com/CMander02/tools/tree/main/tampermonkey
@@ -3053,6 +3053,7 @@
     const full = supplied || new URL('/large/' + url.pathname.split('/').at(-1), url);
     const ext = full.pathname.match(/\.([a-z]+)$/i)?.[1].toLowerCase() || 'jpg';
     return { kind: 'photo', id: idHint || match[1], photo: url.href,
+      headers: { Referer: 'https://weibo.com/' },
       source: { url: full.href, ext: ext === 'jpeg' ? 'jpg' : ext } };
   }
 
