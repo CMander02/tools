@@ -23,7 +23,7 @@ function load(hostname = 'x.com', downloadMode = 'browser', overrides = {}) {
   vm.runInContext(source.slice(0, startup) +
     'globalThis.api = { contextFor, filePath, saveFile, defaults, options, enqueueDownload, takeBiliDownload, ' +
     'captureJson, captureXPageData, resolvePosts, discordImage, ' +
-    'requestBiliTab, weiboPost, resolveWeibo, videoSource, scheduleScan, uploaded: () => uploadQueue, ' +
+    'requestBiliTab, biliPost, captureOther, resolveBili, weiboPost, resolveWeibo, videoSource, scheduleScan, uploaded: () => uploadQueue, ' +
     'cleanLink, resolvePixiv, saveMedia, configuredWebdav, checkWebdav, idle: () => queue };\n})();', context);
   return { ...context.api, downloads, window };
 }
@@ -516,6 +516,171 @@ test('browser download errors show the extension and the local folder option', a
   const config = { ...api.defaults, destination: 'browser' };
   await assert.rejects(api.saveFile(new Blob(['ebook']), 'Pixiv/novel.epub', config, null),
     /拦截了 \.epub 文件.*文件扩展名白名单.*添加 \.epub.*手动选择本地文件夹/);
+});
+
+const biliId = '1234567890123456789';
+const biliPhotos = Array.from({ length: 9 }, (_, i) => ({ src: 'http://i0.hdslb.com/bfs/new_dyn/p' + i + '.png' }));
+const biliOriginals = biliPhotos.map(pic => pic.src.replace('http:', 'https:'));
+const biliForward = {
+  id_str: biliId, type: 'DYNAMIC_TYPE_FORWARD',
+  modules: {
+    module_author: { mid: 1234, name: 'Artist', pub_ts: 1700000000 },
+    module_dynamic: { desc: { text: '正文 查看图片(9)', rich_text_nodes: [
+      { type: 'RICH_TEXT_NODE_TYPE_EMOJI', emoji: { icon_url: 'https://i0.hdslb.com/bfs/emoji/smile.png' } },
+      { type: 'RICH_TEXT_NODE_TYPE_VIEW_PICTURE', rid: biliId, pics: biliPhotos },
+    ] } },
+  },
+  orig: { id_str: '1234567890123456788', modules: {
+    module_author: { mid: 5678, name: 'Video' },
+    module_dynamic: { major: { archive: { cover: 'https://i0.hdslb.com/bfs/archive/cover.png' } } },
+  } },
+};
+
+test('Bilibili extracts linked pictures from the repost, excluding emoji and the original video cover', () => {
+  const api = load('t.bilibili.com');
+  const post = api.biliPost(biliForward);
+  assert.equal(post.author, 'Artist');
+  assert.equal(post.id, biliId);
+  assert.deepEqual(Array.from(post.media, item => item.source.url), biliOriginals);
+  assert.equal(post.original.media.length, 0);
+  const opus = api.biliPost({ id_str: biliId, modules: [
+    { module_author: biliForward.modules.module_author },
+    { module_content: { paragraphs: [{ text: { nodes: [{ rich: biliForward.modules.module_dynamic.desc.rich_text_nodes[1] }] } },
+      { pic: { pics: [biliPhotos[0]] } }] } },
+  ] });
+  assert.deepEqual(Array.from(opus.media, item => item.source.url), biliOriginals);
+});
+
+function biliDom(t, html, url = 'https://space.bilibili.com/1234/dynamic') {
+  try { require.resolve('jsdom'); }
+  catch { t.skip('Install jsdom to run the Bilibili DOM regression test'); return; }
+  const { JSDOM } = require('jsdom');
+  const { window } = new JSDOM(html, { url });
+  t.after(() => window.close());
+  const { document, location } = window;
+  const requests = [];
+  const api = load(location.hostname, 'browser', {
+    document, location, getComputedStyle: window.getComputedStyle.bind(window),
+    requestAnimationFrame: callback => { callback(); },
+    ...siteStorage({ feedback: false, metadataMode: 'off', filename: '%author%_%postid%_%index%of%total%.%ext%' }),
+    GM_xmlhttpRequest: req => {
+      requests.push(req.url);
+      const response = req.responseType === 'json' ? { code: 0, data: biliPhotos } :
+        new Blob([Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10)]);
+      req.onload({ status: 200, response });
+    },
+  });
+  api.scheduleScan();
+  api.scheduleScan();
+  return { ...api, document, requests };
+}
+
+const biliLink = '<span class="bili-rich-text-viewpic" data-module="desc" data-type="viewpic" data-oid="' +
+  biliId + '">查看图片(9)</span>';
+const biliCard = content => '<div class="bili-dyn-item"><span class="bili-dyn-title__text">Artist</span>' +
+  '<div class="bili-dyn-content__forw__desc"><div class="bili-rich-text">' + content + '</div></div>' +
+  '<div class="bili-dyn-content__orig"><img src="https://i0.hdslb.com/bfs/archive/cover.png"></div>' +
+  '<div class="bili-dyn-item__footer"><div class="bili-dyn-item__action"><div class="bili-dyn-action like"></div></div></div></div>';
+
+test('Bilibili downloads the nine linked originals directly from the feed without opening a viewer', async t => {
+  const api = biliDom(t, biliCard(biliLink) + biliCard('查看图片(9)') +
+    biliCard('<div class="bili-dyn-item__interaction">' + biliLink + '</div>') + biliCard(
+    '<div class="bili-album__preview"><img src="https://i1.hdslb.com/bfs/new_dyn/other.jpg@100w.webp"></div>'));
+  if (!api) return;
+  const { document, requests, downloads } = api;
+  const link = document.querySelector('[data-type="viewpic"]');
+  link.dataset.pics = JSON.stringify([...biliPhotos, null, { src: biliPhotos[0].src + '@40w.webp' },
+    { src: 'https://i0.hdslb.com.invalid/bfs/new_dyn/fake.png' }, { src: 'https://i0.hdslb.com/unrelated/file.png' }]);
+  const buttons = document.querySelectorAll('.xmd-bili-feed');
+  assert.equal(buttons.length, 2);
+  assert.equal(requests.length, 0);
+  buttons[0].click();
+  await api.idle();
+  assert.deepEqual(requests, biliOriginals);
+  assert.deepEqual(downloads.map(d => d.name), biliPhotos.map((_, i) =>
+    'Bilibili/Artist_' + biliId + '_' + (i + 1) + 'of9.png'));
+  link.remove();
+  api.scheduleScan();
+  assert.equal(document.querySelectorAll('.xmd-bili-slot').length, 1);
+  buttons[1].click();
+  await api.idle();
+  assert.equal(requests.at(-1), 'https://i1.hdslb.com/bfs/new_dyn/other.jpg');
+});
+
+test('Bilibili uses the detail sidebar and resolves the active PhotoSwipe album again after navigation', async t => {
+  const api = biliDom(t, '<div class="content"><div class="card">' + biliCard(biliLink) + '</div>' +
+    '<div class="side-toolbar__box"><div class="side-toolbar__action comment"></div></div></div>' +
+    '<div class="pswp pswp--open"><div class="pswp__top-bar"><button class="pswp__button--zoom"></button>' +
+    '<button class="pswp__button--close"></button></div>' +
+    '<div class="pswp__item" aria-hidden="true"><img class="pswp__img" src="' + biliOriginals[0] + '"></div>' +
+    '<div class="pswp__item" aria-hidden="false"><img class="pswp__img" src="' + biliOriginals[3] + '"></div></div>',
+    'https://t.bilibili.com/' + biliId);
+  if (!api) return;
+  const { document, requests } = api;
+  const link = document.querySelector('[data-type="viewpic"]');
+  link.dataset.pics = 'malformed';
+  api.captureOther({ data: { item: biliForward } });
+  const sidebar = document.querySelector('.side-toolbar__box .xmd-bili-detail');
+  const viewer = document.querySelector('.pswp__top-bar .xmd-bili-all');
+  assert.equal(viewer.textContent, '下载全部');
+  for (const button of [sidebar, viewer]) {
+    requests.length = 0;
+    button.click();
+    await api.idle();
+    assert.deepEqual(requests, biliOriginals);
+  }
+  const active = document.querySelector('.pswp__item[aria-hidden="false"] img');
+  active.src = 'https://i0.hdslb.com/bfs/new_dyn/another.png';
+  api.scheduleScan();
+  assert.equal(document.querySelector('.xmd-bili-all'), null);
+  link.dataset.pics = JSON.stringify([{ src: active.src }]);
+  link.dataset.oid = '1234567890123456787';
+  api.scheduleScan();
+  requests.length = 0;
+  document.querySelector('.xmd-bili-all').click();
+  await api.idle();
+  assert.deepEqual(requests, [active.src]);
+});
+
+test('Bilibili requests pictures only on click when the link has just an ID', async t => {
+  const api = biliDom(t, biliCard(biliLink));
+  if (!api) return;
+  assert.deepEqual(api.requests, []);
+  api.document.querySelector('.xmd-bili-feed').click();
+  await api.idle();
+  assert.deepEqual(api.requests, ['https://api.bilibili.com/x/polymer/web-dynamic/v1/detail/pic?id=' + biliId,
+    ...biliOriginals]);
+});
+
+test('Bilibili reuses the viewer response for an ID-only link without confusing neighboring posts', async t => {
+  const api = biliDom(t, biliCard(biliLink) + '<div class="pswp pswp--open">' +
+    '<div class="pswp__top-bar"><div class="pswp__preloader"></div></div>' +
+    '<div class="pswp__item" aria-hidden="false"><img class="pswp__img" src="' + biliOriginals[2] + '"></div></div>');
+  if (!api) return;
+  const { document, requests } = api;
+  const data = { code: 0, data: biliPhotos };
+  api.captureOther(data, 'https://api.bilibili.com/x/polymer/web-dynamic/v1/other?id=' + biliId);
+  assert.equal(document.querySelector('.xmd-bili-all'), null);
+  api.captureOther(data, 'https://api.bilibili.com/x/polymer/web-dynamic/v1/detail/pic?id=' + biliId);
+  document.querySelector('.xmd-bili-all').click();
+  await api.idle();
+  assert.deepEqual(requests, biliOriginals);
+  assert.equal(api.downloads[0].name, 'Bilibili/Artist_' + biliId + '_1of9.png');
+  requests.length = 0;
+  document.querySelector('.xmd-bili-feed').click();
+  await api.idle();
+  assert.deepEqual(requests, biliOriginals);
+  assert.equal(api.downloads.at(-1).name, 'Bilibili/Artist_' + biliId + '_9of9.png');
+});
+
+test('Bilibili reports login and missing-picture errors instead of saving a video thumbnail', async () => {
+  for (const [response, message] of [[{ code: -101 }, /登录/], [{ code: 0, data: [] }, /未取得/]]) {
+    const api = load('t.bilibili.com', 'browser', {
+      GM_xmlhttpRequest: request => request.onload({ status: 200, response }),
+    });
+    await assert.rejects(api.resolveBili([{ pictureId: biliId, media: [] }], []), message);
+    assert.equal(api.downloads.length, 0);
+  }
 });
 
 test('Bilibili uses the X filename structure and updates the stored old default', () => {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         聚合媒体下载
 // @namespace    https://github.com/CMander02/tools
-// @version      1.7.0
+// @version      1.7.1
 // @description  下载 X、B 站动态、小红书、微博、Pixiv 和 Discord 的媒体。支持分站目录、设备命名、图片元数据和 WebDAV 后台上传。
 //
 // @homepageURL  https://github.com/CMander02/tools/tree/main/tampermonkey
@@ -411,7 +411,7 @@
         const request = Reflect.apply(originalFetch, this, args);
         if (matches(args[0])) request.then(response => {
           if (response.ok && response.headers.get('content-type')?.includes('json')) {
-            return response.clone().json().then(capture);
+            return response.clone().json().then(data => capture(data, response.url));
           }
         }).catch(() => {});
         return request;
@@ -432,8 +432,8 @@
         const read = () => {
           try {
             if (this.status < 200 || this.status >= 300) return;
-            if (this.responseType === 'json') capture(this.response);
-            else if (!this.responseType || this.responseType === 'text') capture(JSON.parse(this.responseText));
+            if (this.responseType === 'json') capture(this.response, this.responseURL);
+            else if (!this.responseType || this.responseType === 'text') capture(JSON.parse(this.responseText), this.responseURL);
           } catch {}
         };
         this.addEventListener('loadend', read, { once: true });
@@ -2113,7 +2113,7 @@
     const ui = optionGroup(right, siteNames[site] + ' 的按钮与提示');
     ui.append(element('small', {
       x: '时间线和图片查看器：下载按钮位于分享按钮旁。右键下载按钮可打开设置。',
-      bili: '动态列表：下载按钮位于操作栏。图文详情：下载按钮位于侧边工具栏。右键下载按钮可打开设置。',
+      bili: '动态操作栏和详情页侧栏可直接下载「查看图片」里的整组原图。大图预览时可点右上角「下载全部」。右键下载按钮可打开设置。',
       xhs: '笔记详情：下载按钮位于分享按钮旁。图片预览：带 all 标记的按钮下载整篇笔记。右键下载按钮可打开设置。',
       weibo: '帖子和视频的操作栏均有下载按钮。展开图片后，带 all 标记的按钮可下载整条微博。右键下载按钮可打开设置。',
       pixiv: '作品和小说详情页：下载按钮位于页面右下角。右键下载按钮可打开设置。',
@@ -2259,6 +2259,8 @@
   }
 
   const biliCards = '.bili-dyn-item,.moment-card,.moment-card-shell';
+  const biliPictureLink = ':is(.bili-rich-text-viewpic,[data-type="viewpic"]):not(.bili-dyn-item__interaction *)';
+  const biliPictureApi = '/x/polymer/web-dynamic/v1/detail/pic';
   const biliPictures = [
     '.bili-album__preview img',
     '.opus-para-pic .bili-album img',
@@ -2795,6 +2797,15 @@
     return { kind: 'photo', id, photo: preview, source: { url: url.href, ext: 'jpg' } };
   }
 
+  function biliPhotos(pics) {
+    return Array.isArray(pics) ? pics.map(pic => biliImage(pic?.url || pic?.src)).filter(Boolean) : [];
+  }
+
+  function biliLinkPhotos(link) {
+    try { return biliPhotos(JSON.parse(link.dataset.pics)); }
+    catch { return []; }
+  }
+
   function xhsImage(value, original = value, fileId = '') {
     const url = allowedAsset(value, 'xhscdn.com');
     const originalKey = typeof fileId === 'string' && /^[a-z0-9_/-]+$/i.test(fileId) && fileId;
@@ -2846,6 +2857,10 @@
     const pics = opus?.pics || dynamic?.major?.draw?.items ||
       (paragraphs || []).flatMap(paragraph => paragraph.pic?.pics || []);
     const topPics = modules?.module_top?.display?.album?.pics || [];
+    const linked = [
+      ...(dynamic?.desc?.rich_text_nodes || []), ...(opus?.summary?.rich_text_nodes || []),
+      ...(paragraphs || []).flatMap(paragraph => paragraph.text?.nodes?.map(node => node.rich) || []),
+    ].flatMap(node => node?.type === 'RICH_TEXT_NODE_TYPE_VIEW_PICTURE' ? biliPhotos(node.pics) : []);
     const paragraphText = (paragraphs || []).flatMap(paragraph => paragraph.text?.nodes
       ?.map(node => node.word?.words || node.rich?.text || node.user?.name || '') || []).join('\n');
     const text = string(opus?.summary?.text ?? dynamic?.desc?.text ?? paragraphText);
@@ -2854,7 +2869,7 @@
       author: author.name || '', authorId: numeric(author.mid), time: mediaTime(author.pub_ts),
       title: opus?.title || modules?.module_title?.text || '', text,
       textComplete: Boolean(opus?.summary || dynamic?.desc || paragraphs),
-      media: uniqueAssets([...topPics, ...pics].map(pic => biliImage(pic.url || pic.src))),
+      media: uniqueAssets([...biliPhotos(topPics), ...biliPhotos(pics), ...linked]),
       original: biliPost(data.orig),
     };
   }
@@ -2958,11 +2973,22 @@
       /\/api\/sns\/web\/v\d+\/(?:feed|note\/detail)(?:\/|$)/.test(url.pathname);
   }
 
-  function captureOther(response) {
+  function captureOther(response, source) {
     if (site === 'bili') {
       const data = response?.data || response;
-      for (const item of Array.isArray(data?.items) ? data.items : [data?.item, data?.dynamic, data]) {
-        rememberOther(biliPost(item));
+      if (Array.isArray(data)) {
+        // For ID-only links the viewer fetches a bare array. Only the request URL identifies the post.
+        const url = asUrl(source);
+        if (url?.pathname !== biliPictureApi) return;
+        const id = numeric(url.searchParams.get('id'));
+        const media = uniqueAssets(biliPhotos(data));
+        if (id && media.length) rememberOther({
+          platform: 'bili', id, url: biliOpusUrl(id), text: '', ...otherPosts.get(id), media,
+        });
+      } else {
+        for (const item of Array.isArray(data?.items) ? data.items : [data?.item, data?.dynamic, data]) {
+          rememberOther(biliPost(item));
+        }
       }
     } else if (site === 'weibo') {
       const data = response?.data || response;
@@ -3170,34 +3196,78 @@
     }
   }
 
-  function biliDomPost(root) {
-    const detail = root.matches('.opus-detail');
+  function biliCardId(root, detail) {
+    return numeric(root.dataset.dynId, root.dataset.dynamicId, root.dataset.momentId, detail && biliId(location.href));
+  }
+
+  function hasBiliPictures(root, detail = false) {
     const content = detail ? root.querySelector('.bili-opus-view') || root : root;
-    const media = uniqueAssets([...content.querySelectorAll(biliPictures)].map(node => biliImage(imageAt(node))));
+    if (content.querySelector(biliPictures) || content.querySelector(biliPictureLink)) return true;
+    const post = otherPosts.get(biliCardId(root, detail));
+    return post?.media.length || post?.original?.media.length;
+  }
+
+  function biliDomPost(root, detail = false) {
+    const content = detail ? root.querySelector('.bili-opus-view') || root : root;
+    const links = [...content.querySelectorAll(biliPictureLink)];
+    const media = links.length ? links.flatMap(biliLinkPhotos)
+      : uniqueAssets([...content.querySelectorAll(biliPictures)].map(node => biliImage(imageAt(node))));
     const authorLink = content.querySelector('[biliscope-userid],.moment-card__author[href],a[href*="space.bilibili.com/"]');
     const authorId = numeric(authorLink?.getAttribute('biliscope-userid'),
       authorLink && asUrl(authorLink.href)?.pathname.match(/^\/(\d+)/)?.[1],
       location.hostname === 'space.bilibili.com' ? location.pathname.split('/')[1] : '');
-    let id = numeric(root.dataset.dynId, root.dataset.dynamicId, root.dataset.momentId);
-    if (!id && detail) id = biliId(location.href);
-    if (!id) {
-      id = [...root.querySelectorAll('a[href]')].map(link => biliId(link.href)).find(Boolean) || '';
-    }
-    const stored = otherPosts.get(id) || cachedForPhotos(media, authorId, 'bili');
+    const id = biliCardId(root, detail) || numeric(links[0]?.dataset.oid) ||
+      [...root.querySelectorAll('a[href]')].map(link => biliId(link.href)).find(Boolean) || '';
+    let stored = otherPosts.get(id);
+    if (!stored && (!id || !links.length)) stored = cachedForPhotos(media, authorId, 'bili');
     const fallback = {
       platform: 'bili', id, url: id ? biliOpusUrl(id) : '',
       author: textAt(content, '.opus-module-author__name,.bili-dyn-title__text,.moment-card__author-name,.moment-card__author'),
       authorId, time: domTime(content.querySelector('time,.opus-module-author__pub__text,.bili-dyn-time,.moment-card__time')),
       title: textAt(content, '.opus-module-title__text,.dyn-card-opus__title,.moment-card__title'),
       text: textAt(content, '.opus-module-content,.dyn-card-opus__summary,.bili-rich-text,.moment-card__desc'),
-      textComplete: detail, media,
+      textComplete: detail,
     };
-    if (!stored) return [fallback];
     const primary = {
-      ...fallback, ...stored, author: stored.author || fallback.author, text: stored.text || fallback.text,
-      media: stored.media.length ? stored.media : stored.original?.media.length ? [] : media,
+      ...fallback, ...stored, author: stored?.author || fallback.author, text: stored?.text || fallback.text,
+      media: stored?.media.length ? stored.media : stored?.original?.media.length ? [] : media,
     };
-    return stored.original?.media.length ? [primary, stored.original] : [primary];
+    if (links.length) {
+      // The linked pictures belong to the repost, even if the quoted post has its own album.
+      primary.media = uniqueAssets([...(stored?.media || []), ...media]);
+      if (!primary.media.length) primary.pictureId = numeric(links[0].dataset.oid, id);
+    }
+    return stored?.original?.media.length ? [primary, stored.original] : [primary];
+  }
+
+  async function resolveBili(posts, warnings) {
+    const post = posts[0];
+    if (post.pictureId) {
+      const url = 'https://api.bilibili.com' + biliPictureApi + '?id=' + post.pictureId;
+      const response = await request(url, 'json', 12000, { Referer: 'https://t.bilibili.com/' }, false);
+      if (response?.code === -101) throw new Error('请登录 B 站后重试下载这组图片。');
+      post.media = uniqueAssets(biliPhotos(response?.data));
+      if (!post.media.length) throw new Error('未取得「查看图片」中的图片，请刷新动态后重试。');
+    }
+    return { posts, warnings };
+  }
+
+  function biliViewerPost(root, viewer) {
+    // PhotoSwipe also keeps the previous and next slides in the DOM.
+    const img = viewer.querySelector('.pswp__item[aria-hidden="false"] .pswp__img:not(.pswp__img--placeholder)');
+    const photo = img && biliImage(imageAt(img));
+    if (!photo) return null;
+    const stored = cachedForPhotos([photo], '', 'bili');
+    const matched = stored?.media.some(item => item.id === photo.id) ? stored : null;
+    if (matched?.author) return matched;
+    for (const link of root.querySelectorAll(biliPictureLink)) {
+      if (!link.dataset.pics?.includes(photo.id) && !(matched && link.dataset.oid === matched.id)) continue;
+      const card = link.closest(biliCards + ',.opus-detail');
+      if (!card) continue;
+      const [post] = biliDomPost(card);
+      if (post.media.some(item => item.id === photo.id)) return post;
+    }
+    return matched;
   }
 
   function xhsDomPost(root) {
@@ -3423,6 +3493,8 @@
     '@media(hover:none){.xmd-discord-tile{opacity:1;pointer-events:auto}}',
     '.xmd-bili-slot{flex:0 1 auto;display:flex;align-items:center;min-width:24px;inline-size:104px}',
     '.xmd-bili-slot .xmd-native{width:100%;justify-content:flex-start}',
+    '.pswp__top-bar .xmd-bili-all{pointer-events:auto;align-self:flex-start;margin:16px 12px 0 0;height:42px;padding:0 14px;gap:6px;border-radius:21px;background:rgba(0,0,0,.58);color:white;font:14px/1 system-ui,sans-serif}',
+    '.pswp__top-bar .xmd-bili-all:is(:hover,:focus-visible){background:rgba(0,0,0,.8)}',
     '.side-toolbar__box .xmd-native{width:100%;min-height:42px;margin-block-start:16px;flex-direction:column;gap:4px;font:inherit;font-size:12px;line-height:14px}',
     '.moment-card__footer .xmd-native{padding:3px 6px}',
     '.xmd-xhs-note{margin-inline-start:6px;width:28px;height:30px}',
@@ -3501,8 +3573,11 @@
     const key = posts[0].id || posts[0].media[0]?.id || 'current';
     const warnings = [];
     if (posts.some(post => !post.id)) warnings.push('作品编号未从页面取得，已按当前页面可用的媒体下载。');
-    enqueueDownload(site + ':' + key, button, settings, () =>
-      site === 'weibo' ? resolveWeibo(posts[0], settings) : { posts, warnings });
+    enqueueDownload(site + ':' + key, button, settings, () => {
+      if (site === 'bili' && settings.photo) return resolveBili(posts, warnings);
+      if (site === 'weibo') return resolveWeibo(posts[0], settings);
+      return { posts, warnings };
+    });
   }
 
   function registerMenus() {
@@ -3541,7 +3616,8 @@
       button = element('button');
       button.type = 'button';
       button.className = 'xmd-native ' + variant;
-      const label = { bili: '下载动态图片', xhs: '下载整篇笔记媒体', weibo: '下载整条微博媒体' }[site];
+      const label = variant === 'xmd-bili-all' ? '下载全部图片'
+        : { bili: '下载动态图片', xhs: '下载整篇笔记媒体', weibo: '下载整条微博媒体' }[site];
       button.title = label + '（右键打开设置）';
       button.setAttribute('aria-label', label);
       const viewerIcon = variant === 'xmd-xhs-all' && anchor.querySelector('svg path')?.getAttribute('d');
@@ -3552,6 +3628,7 @@
         button.append(badge);
       }
       if (variant === 'xmd-bili-detail') button.append(element('span', '下载'));
+      if (variant === 'xmd-bili-all') button.append(element('span', '下载全部'));
       button.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
@@ -3609,7 +3686,7 @@
   function scanBili(root) {
     for (const footer of root.querySelectorAll('.bili-dyn-item__footer,.moment-card__footer')) {
       const card = footer.closest(biliCards) || footer.parentElement;
-      if (!card.querySelector(biliPictures)) {
+      if (!hasBiliPictures(card)) {
         const button = footer.querySelector('.xmd-native');
         (button?.closest('.xmd-bili-slot') || button)?.remove();
         continue;
@@ -3620,14 +3697,23 @@
       if (anchor) attachNative(anchor, footer, footer.matches('.bili-dyn-item__footer') ? 'xmd-bili-feed' : 'xmd-bewly',
         () => biliDomPost(card));
     }
-    for (const detail of root.querySelectorAll('.opus-detail')) {
-      const bar = detail.querySelector('.side-toolbar__box');
-      const anchor = bar?.querySelector('.side-toolbar__action.comment') ||
-        (bar && [...bar.children].findLast(node => !node.matches('.xmd-native')));
-      const post = otherPosts.get(biliId(location.href));
-      if (anchor && (detail.querySelector('.bili-opus-view')?.querySelector(biliPictures) ||
-        post?.media.length || post?.original?.media.length)) {
-        attachNative(anchor, bar, 'xmd-bili-detail', () => biliDomPost(detail));
+    for (const bar of root.querySelectorAll('.side-toolbar__box')) {
+      const detail = bar.closest('.opus-detail') || bar.closest('.content')?.querySelector('.card > .bili-dyn-item');
+      const anchor = bar.querySelector('.side-toolbar__action.comment') ||
+        [...bar.children].findLast(node => !node.matches('.xmd-native'));
+      if (anchor && detail && hasBiliPictures(detail, true)) {
+        attachNative(anchor, bar, 'xmd-bili-detail', () => biliDomPost(detail, true));
+      } else {
+        bar.querySelector('.xmd-bili-detail')?.remove();
+      }
+    }
+    for (const viewer of root.querySelectorAll('.pswp--open')) {
+      const bar = viewer.querySelector('.pswp__top-bar');
+      const anchor = bar?.querySelector('.pswp__button--zoom') || bar?.querySelector('.pswp__preloader');
+      if (anchor && biliViewerPost(root, viewer)) {
+        attachNative(anchor, bar, 'xmd-bili-all', () => [biliViewerPost(root, viewer)]);
+      } else {
+        bar?.querySelector('.xmd-bili-all')?.remove();
       }
     }
   }
@@ -3728,6 +3814,7 @@
     ensureStyles();
     const observer = new MutationObserver(scheduleScan);
     const attributeFilter = ['href', 'src', 'srcset', 'poster', 'data-testid'];
+    if (site === 'bili') attributeFilter.push('data-pics', 'data-oid', 'aria-hidden');
     if (site === 'x') attributeFilter.push('role', 'data-href', 'data-engagement-action', 'data-slot');
     if (site === 'discord') attributeFilter.push('id', 'aria-labelledby');
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter });
