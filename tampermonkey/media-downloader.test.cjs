@@ -15,13 +15,14 @@ function load(hostname = 'x.com', downloadMode = 'browser', overrides = {}) {
   window.top = window;
   const context = vm.createContext({
     unsafeWindow: window, window, location: { hostname, pathname: '/', origin: 'https://' + hostname },
-    TextEncoder, TextDecoder, URL, URLSearchParams, crypto, Blob, btoa, setTimeout, clearTimeout, navigator: {},
+    TextEncoder, TextDecoder, URL, URLSearchParams, AbortSignal, crypto, Blob, btoa, setTimeout, clearTimeout, navigator: {},
     GM_getValue: (_, fallback) => fallback, GM_info: { downloadMode },
     GM_download: details => { downloads.push(details); details.onload(); },
     ...overrides,
   });
   vm.runInContext(source.slice(0, startup) +
     'globalThis.api = { contextFor, filePath, saveFile, defaults, options, enqueueDownload, takeBiliDownload, ' +
+    'captureJson, captureXPageData, resolvePosts, ' +
     'requestBiliTab, weiboPost, resolveWeibo, videoSource, scheduleScan, uploaded: () => uploadQueue, ' +
     'cleanLink, resolvePixiv, saveMedia, configuredWebdav, checkWebdav, idle: () => queue };\n})();', context);
   return { ...context.api, downloads, window };
@@ -30,6 +31,72 @@ function load(hostname = 'x.com', downloadMode = 'browser', overrides = {}) {
 const siteStorage = stored => ({ GM_getValue: (key, fallback) => key.startsWith('settings-v1') ? stored : fallback });
 const values = { ext: 'jpg', sourceid: '123', outerid: '123', mediaindex: 1, handle: 'author' };
 const settings = (api, extra) => ({ ...api.defaults, filename: 'example.%ext%', folder: 'Chrome/X', ...extra });
+
+test('X resolves a blob player to the correct MP4 from live or initial GraphQL data', async () => {
+  const best = 'https://video.twimg.com/amplify_video/321/vid/avc1/1280x720/main.mp4?tag=14';
+  const small = 'https://video.twimg.com/amplify_video/321/vid/avc1/480x270/low.mp4?tag=14';
+  const poster = 'https://pbs.twimg.com/amplify_video_thumb/321/img/sample';
+  const tweet = {
+    __typename: 'Tweet', rest_id: '123', legacy: { entities: { media: [] } },
+    core: { user_results: { result: { rest_id: '456', core: { screen_name: 'author', name: 'Author' } } } },
+    details: { created_at_ms: 1700000000000, full_text: 'Text with "quotes" and a newline\n' },
+    media_entities2: [{ type: 'video', media_url_https: poster + '.jpg', video_info: { variants: [
+      { url: 'https://video.twimg.com/amplify_video/321/pl/stream.m3u8' },
+      { url: 'https://other.invalid/main.mp4' }, { url: small, bitrate: 288000 }, { url: best, bitrate: 2176000 },
+    ] } }],
+  };
+  const json = { data: { tweet_result_by_rest_id: { result: tweet } } };
+  const initial = '<script>result={kind:0,value:' + JSON.stringify(JSON.stringify(json)) + '}</script>';
+  const snapshot = { slideNumber: 1, outer: { id: '123', media: [
+    { kind: 'video', preview: poster + '?format=jpg', variants: [] },
+  ] } };
+  for (const mode of ['graphql', 'initial', 'late']) {
+    const calls = [];
+    const api = load('x.com', 'browser', { document: { body: null } });
+    api.window.fetch = async path => {
+      calls.push(path);
+      return { ok: true, text: async () => initial };
+    };
+    if (mode === 'graphql') api.captureJson(json);
+    if (mode === 'initial') api.captureXPageData(initial);
+    const { posts, warnings } = await api.resolvePosts(snapshot, api.options(), true);
+    assert.deepEqual(calls, mode === 'late' ? ['/i/status/123'] : []);
+    assert.equal(warnings.length, 0);
+    assert.equal(posts[0].text, tweet.details.full_text);
+    assert.equal(posts[0].time, '2023-11-14T22:13:20.000Z');
+    assert.equal(posts[0].media.length, 1);
+    const video = posts[0].media[0];
+    assert.equal(video.variants.length, 2);
+    assert.equal(api.videoSource(video, 'best').url, best);
+    assert.equal(api.videoSource(video, 'small').url, small);
+  }
+});
+
+test('X ignores other posts, respects disabled lookup and retains the public embed fallback', async () => {
+  const calls = [];
+  const url = 'https://video.twimg.com/tweet_video/sample.mp4';
+  const api = load('x.com', 'browser', {
+    document: { body: null },
+    GM_xmlhttpRequest: req => {
+      calls.push(new URL(req.url).hostname);
+      req.onload({ status: 200, response: { id_str: '123', video: { variants: [{ url }] } } });
+    },
+  });
+  api.window.fetch = async path => {
+    calls.push(path);
+    const data = { __typename: 'Tweet', rest_id: '999', media_entities2: [
+      { type: 'video', video_info: { variants: [{ url: 'https://video.twimg.com/other.mp4' }] } },
+    ] };
+    return { ok: true, text: async () => 'value:"bad media_entities2",value:' + JSON.stringify(JSON.stringify(data)) };
+  };
+  const snapshot = { slideNumber: 1, outer: { id: '123', media: [{ kind: 'video', variants: [] }] } };
+  await api.resolvePosts(snapshot, { ...api.options(), lookup: false }, true);
+  assert.deepEqual(calls, []);
+  const { posts } = await api.resolvePosts(snapshot, api.options(), true);
+  assert.deepEqual(calls, ['/i/status/123', 'cdn.syndication.twimg.com']);
+  assert.equal(posts[0].media.length, 1);
+  assert.equal(api.videoSource(posts[0].media[0], 'best').url, url);
+});
 
 test('X binds each share row to its own timeline post, quote, viewer or reply', async t => {
   try { require.resolve('jsdom'); }

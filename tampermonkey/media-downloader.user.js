@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         聚合媒体下载
 // @namespace    https://github.com/CMander02/tools
-// @version      1.6.4
+// @version      1.6.5
 // @description  下载 X、B 站动态、小红书、微博和 Pixiv 的媒体。支持分站目录、设备命名、图片元数据和 WebDAV 后台上传。
 //
 // @homepageURL  https://github.com/CMander02/tools/tree/main/tampermonkey
@@ -265,7 +265,7 @@
     if (item.id) keys.push('v:' + item.id);
     const preview = asUrl(item.preview);
     if (preview?.hostname === 'pbs.twimg.com') {
-      keys.push('t:' + preview.pathname);
+      keys.push('t:' + preview.pathname.replace(/\.(?:jpe?g|png|webp)$/i, ''));
       const id = preview.pathname.match(/(?:ext_tw_video_thumb|amplify_video_thumb)\/(\d+)/)?.[1];
       if (id) keys.push('m:' + id);
     }
@@ -333,18 +333,19 @@
     if (!id || !(node.__typename === 'Tweet' || node.core?.user_results)) return;
     const user = node.core?.user_results?.result || {};
     const note = node.note_tweet?.note_tweet_results?.result;
+    const text = node.details?.full_text ?? legacy.full_text;
     const quote = node.quoted_status_result?.result;
     const quoted = quote?.tweet || quote;
-    const media = legacy.extended_entities?.media || legacy.entities?.media ||
-      node.mediaDetails || node.media_details || [];
+    const media = node.media_entities2?.length ? node.media_entities2
+      : legacy.extended_entities?.media || legacy.entities?.media || node.mediaDetails || node.media_details || [];
     remember({
       id, handle: user.core?.screen_name || user.legacy?.screen_name || '',
       author: user.core?.name || user.legacy?.name || '',
       authorId: numeric(user.rest_id, user.legacy?.id_str, legacy.user_id_str),
-      time: published(legacy.created_at),
-      text: note?.text ?? legacy.full_text ?? legacy.text ?? '',
+      time: published(Number(node.details?.created_at_ms), legacy.created_at),
+      text: note?.text ?? text ?? legacy.text ?? '',
       textComplete: typeof note?.text === 'string' ||
-        (typeof legacy.full_text === 'string' && !node.note_tweet && !legacy.truncated),
+        (typeof text === 'string' && !node.note_tweet && !legacy.truncated),
       quoteId: numeric(quoted?.rest_id, quoted?.legacy?.id_str, legacy.quoted_status_id_str),
       media: Array.isArray(media) ? media.map(mediaFrom).filter(Boolean) : [],
     });
@@ -368,6 +369,29 @@
     const url = asUrl(value?.url || value);
     return url && ['x.com', 'twitter.com', 'api.x.com', 'api.twitter.com'].includes(url.hostname) &&
       /^\/(?:i\/api\/)?(?:graphql|2)\//.test(url.pathname);
+  }
+
+  // X embeds initial GraphQL results as JSON strings in transient inline scripts.
+  // Decode the values only, without evaluating page code.
+  function captureXPageData(source) {
+    if (!source.includes('media_entities2')) return;
+    for (const match of source.matchAll(/\bvalue:\s*("(?:[^"\\]|\\.)*")/g)) {
+      if (!match[1].includes('media_entities2')) continue;
+      try { captureJson(JSON.parse(JSON.parse(match[1]))); } catch {}
+    }
+  }
+
+  function watchInitialXData() {
+    const read = node => {
+      if (node.nodeName === 'SCRIPT' && !node.src) captureXPageData(node.textContent);
+    };
+    for (const script of document.scripts) read(script);
+    if (document.readyState !== 'loading') return;
+    const observer = new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) read(node);
+    });
+    observer.observe(document, { childList: true, subtree: true });
+    document.addEventListener('DOMContentLoaded', () => observer.disconnect(), { once: true });
   }
 
   function watchPageResponses(matches, capture) {
@@ -446,6 +470,19 @@
   }
 
   async function lookup(id) {
+    // A late userscript start can miss the initial data. Recover it on demand.
+    if (location.hostname === 'x.com') {
+      try {
+        const response = await page.fetch('/i/status/' + id, { credentials: 'same-origin', signal: AbortSignal.timeout(8000) });
+        if (response.ok) {
+          const previous = cache.get(id);
+          captureXPageData(await response.text());
+          const post = cache.get(id);
+          if (post !== previous && post?.media.length &&
+            post.media.every(item => item.kind === 'photo' || item.variants.length)) return post;
+        }
+      } catch {}
+    }
     // The public embed request format is also used by Vercel's react-tweet.
     const token = ((Number(id) / 1e15) * Math.PI).toString(36).replace(/[0.]/g, '');
     const url = new URL('https://cdn.syndication.twimg.com/tweet-result');
@@ -617,8 +654,9 @@
       posts.push(post);
       current = post;
     }
-    if (gallery && !cache.get(outer.id)?.media.length && posts[0].media.length) {
-      warnings.push('未取得相册列表，已处理查看器中加载的媒体');
+    if (gallery && !cache.get(outer.id)?.media.length &&
+      posts[0].media.some(item => item.kind === 'photo' || item.variants.length)) {
+      warnings.push('未取得完整媒体列表，仅处理查看器中已加载的媒体');
     }
     return { posts, warnings };
   }
@@ -2005,7 +2043,7 @@
       field(quotes, 'attribution', (site === 'x' ? '引用' : '转发') + '媒体的命名及通用元数据', 'select', [
         ['source', '使用媒体所属帖的信息'], ['outer', '使用外层帖的信息，同时保留来源字段'],
       ]);
-      field(quotes, 'lookup', site === 'x' ? '页面数据不完整时查询 X 的公开嵌入服务' : '下载时读取微博正文数据', 'checkbox');
+      field(quotes, 'lookup', site === 'x' ? '页面数据不完整时读取 X 帖子页或公开嵌入服务' : '下载时读取微博正文数据', 'checkbox');
     }
     const naming = optionGroup(left, '文件名');
     const template = field(naming, 'filename', '文件名模板', 'textarea');
@@ -3491,6 +3529,7 @@
 
   try { if (site !== 'pixiv') watchPageResponses(site === 'x' ? xApi : otherApi, site === 'x' ? captureJson : captureOther); }
   catch (error) { console.debug('[聚合媒体下载]', error); }
+  if (site === 'x') watchInitialXData();
   registerMenus();
   function start() {
     if (topLevel && options().destination === 'directory') restoreDirectory();
