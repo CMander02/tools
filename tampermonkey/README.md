@@ -72,4 +72,4 @@
 
 ## 验证
 
-运行 `node --test tampermonkey/media-downloader.test.cjs`，检查下载路径、WebDAV 连接、文件夹恢复、Pixiv 多图下载及小说导出。Chrome 中还需实测 Tampermonkey 下载权限、平台媒体读取和文件保存。
+运行 `node --test tampermonkey/media-downloader.test.cjs`，检查下载路径、WebDAV 连接、文件夹恢复、Pixiv 多图下载及小说导出。若 Node 能加载 `jsdom`，还会检查 X 新旧操作栏、引用帖和图片查看器中每个按钮对应的帖子。Chrome 中还需实测 Tampermonkey 下载权限、平台媒体读取和文件保存。

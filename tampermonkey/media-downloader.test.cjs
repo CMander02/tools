@@ -22,7 +22,7 @@ function load(hostname = 'x.com', downloadMode = 'browser', overrides = {}) {
   });
   vm.runInContext(source.slice(0, startup) +
     'globalThis.api = { contextFor, filePath, saveFile, defaults, options, enqueueDownload, takeBiliDownload, ' +
-    'requestBiliTab, weiboPost, resolveWeibo, videoSource, uploaded: () => uploadQueue, ' +
+    'requestBiliTab, weiboPost, resolveWeibo, videoSource, scheduleScan, uploaded: () => uploadQueue, ' +
     'cleanLink, resolvePixiv, saveMedia, configuredWebdav, checkWebdav, idle: () => queue };\n})();', context);
   return { ...context.api, downloads, window };
 }
@@ -30,6 +30,79 @@ function load(hostname = 'x.com', downloadMode = 'browser', overrides = {}) {
 const siteStorage = stored => ({ GM_getValue: (key, fallback) => key.startsWith('settings-v1') ? stored : fallback });
 const values = { ext: 'jpg', sourceid: '123', outerid: '123', mediaindex: 1, handle: 'author' };
 const settings = (api, extra) => ({ ...api.defaults, filename: 'example.%ext%', folder: 'Chrome/X', ...extra });
+
+test('X binds each share row to its own timeline post, quote, viewer or reply', async t => {
+  try { require.resolve('jsdom'); }
+  catch { return t.skip('Install jsdom to run the X DOM regression test'); }
+  const { JSDOM } = require('jsdom');
+  const actions = '<div role="group"><div><button data-engagement-action="share"></button></div></div>';
+  const photo = name => '<img src="https://pbs.twimg.com/media/' + name + '?format=jpg">';
+  const { window } = new JSDOM(`
+    <div role="article" data-href="/alice/status/101"><article role="none">
+      <div data-slot="embedded-tweet-frame" role="link" data-href="/bob/status/102">
+        <article>${photo('quoted')}</article>
+      </div>
+      ${actions}
+    </article></div>
+    <article data-testid="tweet"><a href="/old/status/103"><time></time></a>${photo('old')}
+      <div role="group"><button data-testid="share"></button></div>
+    </article>
+    <div role="dialog">
+      ${photo('main')}${actions}
+      <article><div lang="en" dir="auto"><a href="/other/status/999">link</a></div>
+        <a href="/main/status/104">date</a>${photo('main')}${actions}
+      </article>
+      <div role="article" data-href="/reply/status/105"><article role="none">
+        <video src="https://video.twimg.com/example.mp4"></video>${actions}
+      </article></div>
+      <div role="article" data-href="/text/status/106">${actions}</div>
+    </div>`, { url: 'https://x.com/main/status/104/photo/1' });
+  t.after(() => window.close());
+  const { document, location } = window;
+  const config = { lookup: false, feedback: false, metadataMode: 'off', folder: 'X', filename: '%handle%_%postid%.%ext%' };
+  const api = load('x.com', 'browser', {
+    document, location, getComputedStyle: window.getComputedStyle.bind(window),
+    requestAnimationFrame: callback => { callback(); },
+    GM_getValue: (key, fallback) => key === 'settings-v1' ? config : fallback,
+    GM_xmlhttpRequest: request => request.onload({ status: 200, response: new Blob([Uint8Array.of(255, 216)]) }),
+  });
+
+  api.scheduleScan();
+  api.scheduleScan();
+  const buttons = [...document.querySelectorAll('.xmd-download')];
+  assert.equal(buttons.length, 5);
+  assert.deepEqual([...document.querySelectorAll('.xmd-floating-download')], [buttons[2]]);
+  assert.equal(document.querySelectorAll('[data-engagement-action="share"] + .xmd-download').length, 3);
+  for (const button of buttons) {
+    button.click();
+    await api.idle();
+  }
+  assert.deepEqual(api.downloads.map(item => item.name), [
+    'X/bob_102.jpg', 'X/old_103.jpg', 'X/main_104.jpg', 'X/main_104.jpg', 'X/reply_105.mp4',
+  ]);
+
+  // The viewer can render the actions before assigning the reply's article role.
+  const reply = buttons[4].closest('[role="article"]');
+  reply.removeAttribute('role');
+  buttons[4].remove();
+  api.scheduleScan();
+  const reused = reply.querySelector('.xmd-floating-download');
+  assert.ok(reused);
+  reply.setAttribute('role', 'article');
+  api.scheduleScan();
+  assert.ok(!reused.classList.contains('xmd-floating-download'));
+  reused.click();
+  await api.idle();
+  assert.equal(api.downloads.at(-1).name, 'X/reply_105.mp4');
+
+  config.quoteDepth = 0;
+  document.querySelector('video').remove();
+  api.scheduleScan();
+  assert.equal(document.querySelectorAll('.xmd-download').length, 3);
+  config.button = 'all';
+  api.scheduleScan();
+  assert.equal(document.querySelectorAll('.xmd-download').length, 6);
+});
 
 test('the published script keeps WebDAV settings empty and uses the same GitHub source for checks and downloads', () => {
   const url = 'https://raw.githubusercontent.com/CMander02/tools/main/tampermonkey/media-downloader.user.js';

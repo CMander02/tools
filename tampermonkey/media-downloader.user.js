@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         聚合媒体下载
 // @namespace    https://github.com/CMander02/tools
-// @version      1.6.3
+// @version      1.6.4
 // @description  下载 X、B 站动态、小红书、微博和 Pixiv 的媒体。支持分站目录、设备命名、图片元数据和 WebDAV 后台上传。
 //
 // @homepageURL  https://github.com/CMander02/tools/tree/main/tampermonkey
@@ -71,11 +71,13 @@
   const biliTabOwner = !topLevel && site === 'bili' && (!outerOrigin ||
     ['https://www.bilibili.com', 'https://t.bilibili.com', 'https://space.bilibili.com'].includes(outerOrigin));
   const siteNames = { x: 'X', bili: 'B 站', xhs: '小红书', weibo: '微博', pixiv: 'Pixiv' };
-  const ARTICLE = 'article[data-testid="tweet"],article[role="article"]';
+  // X wraps timeline posts in [role="article"] with presentational articles inside.
+  // The main post on a detail page is a plain article.
+  const ARTICLE = '[role="article"],article:not([role="none"]),article[data-testid="tweet"]';
   const VIEWER = '[role="dialog"],[aria-modal="true"]';
   const MEDIA_ROUTE = /\/status\/\d+\/(?:photo|video)\/(\d+)\/?$/;
-  const NAME = '[data-testid="User-Name"]';
-  const BODY = '[data-testid="tweetText"]';
+  const NAME = '[data-testid="User-Name"],[data-anchor-to-hovered-child]';
+  const BODY = '[data-testid="tweetText"],div[dir="auto"][lang]';
   const SHARE = 'M12 2.59l5.7';
   const QUOTE = '[data-testid="quoteTweet"],[role="link"][tabindex],a[href*="/status/"]';
   const BUTTON = 'xmd-download';
@@ -456,6 +458,8 @@
   }
 
   function domStatus(root, exclude = () => false) {
+    const direct = root.dataset.href && status(root.dataset.href);
+    if (direct) return direct;
     for (const time of root.querySelectorAll('time')) {
       if (exclude(time)) continue;
       const match = status(time.closest('a[href]')?.href);
@@ -474,7 +478,7 @@
   }
 
   function quoteContainer(article) {
-    const explicit = article.querySelector('[data-testid="quoteTweet"],article[data-testid="tweet"]');
+    const explicit = article.querySelector('[data-slot="embedded-tweet-frame"],[data-testid="quoteTweet"],article[data-testid="tweet"]');
     if (explicit) return explicit;
     return [...article.querySelectorAll(QUOTE)].find(node => {
       if (node.closest(BODY) || node.closest('[data-testid="tweetPhoto"],[data-testid="videoPlayer"]')) return false;
@@ -1320,7 +1324,15 @@
     style.textContent = [
       '.xmd-download{display:inline-flex;flex:0 0 auto;align-self:center;align-items:center;justify-content:center;width:28px;height:28px;border:0;border-radius:50%;padding:4px;margin:0;margin-inline-start:10px;color:var(--xmd-color,#536471);background:transparent;cursor:pointer}',
       '.xmd-share-actions{display:inline-flex!important;flex-direction:row!important;align-items:center}',
-      '.xmd-download.xmd-floating-download{width:var(--xmd-native-action-size,28px);height:var(--xmd-native-action-size,28px);padding:0;margin-inline-start:clamp(10px,4vw,22px)}',
+      '.xmd-download.xmd-floating-download{pointer-events:auto;width:var(--xmd-native-action-size,28px);height:var(--xmd-native-action-size,28px);padding:0;margin-inline-start:clamp(10px,4vw,22px)}',
+      '[data-engagement-action="share"]+.xmd-download{margin-inline-start:0;width:36px;height:36px}',
+      '.xmd-post-actions{container-type:inline-size}',
+      '.xmd-post-actions:has(>.xmd-floating-download){padding-inline:0;gap:0}',
+      '@container (max-width:400px){',
+      '.xmd-post-actions .x-engagement-pill{padding-inline:0;min-width:28px}',
+      '.xmd-post-actions>[data-engagement-action]{flex:auto}',
+      '.xmd-post-actions .xmd-download{width:28px;height:28px;margin-inline-start:0}}',
+      '@container (max-width:340px){.xmd-post-actions .x-animated-count-visual{font-size:11px}}',
       '.xmd-download svg{width:1.18em;height:1.18em;flex:none;fill:currentColor}',
       '.xmd-download:hover,.xmd-download:focus-visible{color:#1d9bf0;background:rgba(29,155,240,.12)}',
       '.xmd-download:disabled{cursor:progress;opacity:.55}',
@@ -1471,7 +1483,9 @@
     button.addEventListener('click', event => {
       event.preventDefault();
       event.stopPropagation();
-      startDownload(root, button);
+      // A reused row can move between the gallery and a post as X renders the sidebar.
+      const current = button.closest(ARTICLE) || button.closest(VIEWER);
+      if (current) startDownload(current, button);
     });
     button.addEventListener('contextmenu', event => {
       event.preventDefault();
@@ -1699,8 +1713,9 @@
   function shareButton(group) {
     const candidates = [...group.querySelectorAll('button,[role="button"]')]
       .filter(button => button.closest('[role="group"]') === group);
-    return candidates.find(button => button.dataset.testid === 'share' ||
-      button.querySelector('[data-testid="share"]') ||
+    const share = candidates.find(button => button.dataset.engagementAction === 'share' || button.dataset.testid === 'share');
+    return share || candidates.find(button =>
+      button.querySelector('[data-testid="share"],use[href="#icon-share-ios"]') ||
       /^(share(?: this (?:post|tweet))?|分享(?:此帖|帖子|推文)?|分享貼文|共有(?:する)?|compartir|partager)$/i.test(button.getAttribute('aria-label') || '') ||
       [...button.querySelectorAll('svg path')].some(path => path.getAttribute('d')?.startsWith(SHARE)));
   }
@@ -1714,6 +1729,7 @@
     const share = shareButton(group);
     const existing = [...group.querySelectorAll('.' + BUTTON)].find(button => button.closest('[role="group"]') === group);
     const removeButton = () => {
+      group.classList.toggle('xmd-post-actions', false);
       existing?.parentElement.classList.remove('xmd-share-actions');
       existing?.remove();
     };
@@ -1732,11 +1748,12 @@
     }
     const button = existing || makeButton(root);
     const floating = snapshot.gallery && root.matches(VIEWER);
+    group.classList.toggle('xmd-post-actions', share.dataset.engagementAction === 'share');
+    button.classList.toggle('xmd-floating-download', floating);
     syncButtonAppearance(button, share, floating);
     if (floating) {
       let slot = share;
       while (slot.parentElement !== group) slot = slot.parentElement;
-      button.classList.add('xmd-floating-download');
       if (slot.nextElementSibling !== button) slot.after(button);
       return;
     }
@@ -1759,17 +1776,10 @@
         scanOtherSite();
         return;
       }
-      for (const article of document.querySelectorAll(ARTICLE)) {
-        for (const group of article.querySelectorAll('[role="group"]')) {
-          if (group.closest(ARTICLE) === article) attach(group, article, settings);
-        }
-      }
-      if (MEDIA_ROUTE.test(location.pathname)) {
-        for (const dialog of document.querySelectorAll(VIEWER)) {
-          for (const group of dialog.querySelectorAll('[role="group"]')) {
-            if (!group.closest(ARTICLE) && group.closest(VIEWER) === dialog) attach(group, dialog, settings);
-          }
-        }
+      const gallery = MEDIA_ROUTE.test(location.pathname);
+      for (const group of document.querySelectorAll('[role="group"]')) {
+        const root = group.closest(ARTICLE) || (gallery && group.closest(VIEWER));
+        if (root) attach(group, root, settings);
       }
     });
   }
@@ -3493,8 +3503,9 @@
     }
     ensureStyles();
     const observer = new MutationObserver(scheduleScan);
-    observer.observe(document.body, { subtree: true, childList: true, attributes: true,
-      attributeFilter: ['href', 'src', 'srcset', 'poster', 'data-testid'] });
+    const attributeFilter = ['href', 'src', 'srcset', 'poster', 'data-testid'];
+    if (site === 'x') attributeFilter.push('role', 'data-href', 'data-engagement-action', 'data-slot');
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter });
     const theme = new MutationObserver(scheduleScan);
     for (const root of [document.documentElement, document.body]) {
       theme.observe(root, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
