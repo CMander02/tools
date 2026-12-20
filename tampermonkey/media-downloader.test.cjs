@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const { test } = require('node:test');
 
 const source = fs.readFileSync(path.join(__dirname, 'media-downloader.user.js'), 'utf8');
-const startup = source.indexOf("  try { if (site !== 'pixiv') watchPageResponses(");
+const startup = source.indexOf("  try { if (site !== 'pixiv'");
 assert.ok(startup > 0, 'userscript startup exists');
 
 function load(hostname = 'x.com', downloadMode = 'browser', overrides = {}) {
@@ -22,7 +22,7 @@ function load(hostname = 'x.com', downloadMode = 'browser', overrides = {}) {
   });
   vm.runInContext(source.slice(0, startup) +
     'globalThis.api = { contextFor, filePath, saveFile, defaults, options, enqueueDownload, takeBiliDownload, ' +
-    'captureJson, captureXPageData, resolvePosts, ' +
+    'captureJson, captureXPageData, resolvePosts, discordImage, ' +
     'requestBiliTab, weiboPost, resolveWeibo, videoSource, scheduleScan, uploaded: () => uploadQueue, ' +
     'cleanLink, resolvePixiv, saveMedia, configuredWebdav, checkWebdav, idle: () => queue };\n})();', context);
   return { ...context.api, downloads, window };
@@ -171,6 +171,186 @@ test('X binds each share row to its own timeline post, quote, viewer or reply', 
   assert.equal(document.querySelectorAll('.xmd-download').length, 6);
 });
 
+const discordCdn = 'https://cdn.discordapp.com/attachments/42/';
+const discordMedia = 'https://media.discordapp.net/attachments/42/';
+const signature = '?ex=123&is=456&hm=abc';
+
+test('Discord keeps signed attachment URLs, drops resize options and rejects non-image or unrelated URLs', () => {
+  for (const host of ['discord.com', 'ptb.discord.com', 'canary.discord.com']) {
+    assert.ok(source.includes('// @match        https://' + host + '/*'));
+    const api = load(host);
+    assert.equal(api.options().folder, 'Discord');
+    const path = '321/Red%20Panda.PNG' + signature;
+    const preview = discordMedia + path + '&width=320&format=webp&quality=lossless&height=80';
+    const item = api.discordImage(preview);
+    assert.equal(item.id, '321');
+    assert.equal(item.mediaName, 'Red Panda');
+    assert.equal(item.source.url, discordCdn + path);
+    assert.equal(item.photo, preview);
+    const external = 'https://images-ext-1.discordapp.net/external/token/https/example.org/cat.jpg';
+    assert.equal(api.discordImage(external + '?width=90').source.url, external);
+    for (const url of [discordCdn + '88/test.mp4', discordMedia + '89/doc.pdf?format=webp',
+      'https://cdn.discordapp.com/avatars/1/avatar.png', 'https://cdn.discordapp.com/emojis/1.webp',
+      'https://cdn.discordapp.com.evil.invalid/attachments/42/91/test.png', 'https://example.org/cat.jpg',
+      'https://user@cdn.discordapp.com/attachments/42/91/test.jpg', 'http://media.discordapp.net/attachments/42/91/test.jpg']) {
+      assert.equal(api.discordImage(url), null);
+    }
+  }
+});
+
+const discordTile = (id, ext = 'png') => '<div class="mosaicItem_x"><div class="imageWrapper imageWrapper_x">' +
+  '<a class="originalLink_x" href="' + discordCdn + id + '/test.' + ext + signature + '"></a>' +
+  '<div role="button"><img alt="Photo ' + id + '" src="' + discordMedia + id + '/test.' + ext + signature +
+  '&width=240&format=webp"></div></div></div>';
+const discordRow = (id, ref, authorId, tiles, channel = 42) =>
+  '<li id="chat-messages-' + channel + '-' + id + '"><div role="article" aria-labelledby="message-username-' + ref +
+  ' message-accessories-' + id + '"><div>' + (authorId ? '<img class="avatar_x" src="https://cdn.discordapp.com/avatars/' +
+    authorId + '/test.webp"><h3><span id="message-username-' + id + '"><span class="username_x">Artist</span>' +
+    '<span>APP</span></span></h3>' : '') + '<time datetime="2026-12-10T12:34:56Z"></time>' +
+  '<div id="message-content-' + id + '">Message ' + id + '</div></div><div id="message-accessories-' + id +
+  '"><div class="visualMediaItemContainer_x">' + tiles + '</div></div></div></li>';
+
+function discordDom(t, html, config = {}, fail = () => false) {
+  try { require.resolve('jsdom'); }
+  catch { t.skip('Install jsdom to run the Discord DOM regression test'); return; }
+  const { JSDOM } = require('jsdom');
+  const { window } = new JSDOM(html, { url: 'https://discord.com/channels/@me/42' });
+  t.after(() => window.close());
+  const { document, location } = window;
+  const requests = [];
+  const api = load('discord.com', 'browser', {
+    document, location, getComputedStyle: window.getComputedStyle.bind(window),
+    requestAnimationFrame: callback => { callback(); },
+    GM_getValue: (key, fallback) => key === 'settings-v1:discord'
+      ? { feedback: false, metadataMode: 'off', timezone: 'utc', ...config } : fallback,
+    GM_xmlhttpRequest: req => {
+      requests.push(req.url);
+      req.onload({ status: fail(req.url) ? 403 : 200, response: new Blob([Uint8Array.of(255, 216)]) });
+    },
+  });
+  api.scheduleScan();
+  api.scheduleScan();
+  return { ...api, document, requests };
+}
+
+test('Discord downloads one tile, one album or consecutive messages with independent names and metadata', async t => {
+  const html = '<ol>' + discordRow(100, 100, 11, '') + discordRow(101, 100, null, discordTile(1)) +
+    discordRow(102, 100, null, discordTile(2) + discordTile(3) + discordTile(3) + discordTile(4, 'mp4')) +
+    discordRow(103, 103, 22, discordTile(5)) + discordRow(104, 104, 11, discordTile(6)) + '</ol>';
+  const api = discordDom(t, html, { metadataMode: 'json' });
+  if (!api) return;
+  const { document, requests, downloads } = api;
+  assert.equal(document.querySelectorAll('.xmd-discord-single').length, 5);
+  assert.equal(document.querySelectorAll('.xmd-discord-series').length, 3);
+  assert.equal(document.querySelectorAll('.xmd-discord-album').length, 2);
+  const tiles = document.querySelectorAll('#message-accessories-102 .xmd-discord-tools');
+  assert.equal(tiles[1].querySelector('.xmd-discord-series').textContent, '连发 3');
+  const click = async scope => {
+    requests.length = downloads.length = 0;
+    tiles[1].querySelector('.xmd-discord-' + scope).click();
+    await api.idle();
+    return requests.map(url => new URL(url).pathname.split('/')[3]);
+  };
+  assert.deepEqual(await click('single'), ['3']);
+  assert.equal(downloads[0].name, 'Discord/2026-12-10_Artist_102_photo-2of2.jpg');
+  const metadata = JSON.parse(await downloads[1].url.text());
+  assert.equal(metadata.source, 'https://discord.com/channels/@me/42/102');
+  assert.equal(metadata.author_id, '11');
+  assert.equal(metadata.media_name, 'test');
+  assert.equal(metadata.media_url, discordCdn + '3/test.png');
+  assert.equal(metadata.alt_text, 'Photo 3');
+  assert.deepEqual(await click('album'), ['2', '3']);
+  assert.deepEqual(await click('series'), ['1', '2', '3']);
+  for (const [i, id] of [[1, '101'], [3, '102'], [5, '102']]) {
+    const meta = JSON.parse(await downloads[i].url.text());
+    assert.equal(meta.outer_post, 'https://discord.com/channels/@me/42/' + id);
+    assert.equal(meta.source_layer, '0');
+    assert.equal(meta.description, 'Message ' + id);
+  }
+});
+
+test('Discord re-resolves the current slide after navigation, list recycling and viewer-only galleries', async t => {
+  const slide = id => '<img src="' + discordMedia + id + '/test.png' + signature + '&width=600">';
+  const html = '<ol>' + discordRow(201, 201, 11, discordTile(7) + discordTile(8)) + '</ol>' +
+    '<div role="dialog"><div class="carouselModal_x"><div class="actionButtons_x"></div>' +
+    '<div class="mediaArea_x">' + slide(8) + '</div><div class="galleryContainer_x">' +
+    slide(7) + slide(8) + '</div></div></div>';
+  const api = discordDom(t, html);
+  if (!api) return;
+  const { document, downloads, requests } = api;
+  const bar = document.querySelector('.actionButtons_x');
+  const click = async scope => {
+    requests.length = downloads.length = 0;
+    bar.querySelector('.xmd-discord-' + scope).click();
+    await api.idle();
+    return requests.map(url => new URL(url).pathname.split('/')[3]);
+  };
+  assert.deepEqual(await click('single'), ['8']);
+  assert.match(downloads[0].name, /201_photo-2of2\.jpg$/);
+  document.querySelector('.mediaArea_x').innerHTML = slide(7);
+  assert.deepEqual(await click('single'), ['7']);
+  assert.deepEqual(await click('album'), ['7', '8']);
+  document.querySelector('ol').remove();
+  api.scheduleScan();
+  assert.deepEqual(await click('album'), ['7', '8']);
+  document.querySelector('.mediaArea_x').innerHTML = '<video></video>';
+  api.scheduleScan();
+  assert.equal(document.querySelectorAll('.xmd-discord-tools').length, 0);
+});
+
+test('Discord skips unrelated images, respects boundaries and retries the rendered preview on CDN failure', async t => {
+  const html = '<ol>' + discordRow(301, 301, 11, discordTile(1) +
+    '<div class="embedThumbnail_x">' + discordTile(2) + '</div>' +
+    '<div class="videoContainer_x">' + discordTile(3) + '</div>') +
+    discordRow(302, 302, 11, discordTile(4)) + '<div role="separator"></div>' +
+    discordRow(303, 303, 11, discordTile(5)) + discordRow(304, 304, 11, discordTile(6), 43) + '</ol>';
+  const api = discordDom(t, html, {}, url => url.startsWith(discordCdn));
+  if (!api) return;
+  const { document, requests } = api;
+  assert.equal(document.querySelectorAll('.xmd-discord-tools').length, 4);
+  assert.equal(document.querySelectorAll('.xmd-discord-series').length, 2);
+  document.querySelector('.xmd-discord-single').click();
+  await api.idle();
+  assert.deepEqual(requests, [discordCdn + '1/test.png' + signature,
+    discordMedia + '1/test.png' + signature + '&width=240&format=webp']);
+  assert.equal(api.downloads.length, 1);
+  document.querySelector('#message-accessories-302').replaceChildren();
+  api.scheduleScan();
+  assert.equal(document.querySelectorAll('.xmd-discord-series').length, 0);
+});
+
+test('Discord reads lazy galleries, prefers a signed original and only uses approved proxies for external images', async t => {
+  const lazy = discordTile(7).replace(/<img [^>]*>/, '<img src="data:,">');
+  const signedPreview = discordTile(8).replace(signature, '');
+  const proxy = 'https://images-ext-2.discordapp.net/external/unique/https/example.org/panda.jpg';
+  const external = '<div class="imageWrapper"><a href="https://example.org/panda.jpg"></a>' +
+    '<img src="' + proxy + '?width=350&format=webp"></div>';
+  const api = discordDom(t, '<ol>' + discordRow(401, 401, 42,
+    '<div class="isInAppComponentsV2_x">' + lazy + signedPreview + external + '</div>') + '</ol>');
+  if (!api) return;
+  const { document, requests } = api;
+  document.querySelector('.xmd-discord-album').click();
+  await api.idle();
+  assert.deepEqual(requests, [discordCdn + '7/test.png' + signature, discordCdn + '8/test.png' + signature, proxy]);
+  assert.equal(api.downloads.length, 3);
+});
+
+test('Discord keeps a jump-highlighted message in its author group even with text between images', async t => {
+  const api = discordDom(t, '<ol>' + discordRow(501, 501, 11, '') +
+    '<div class="flash_x backgroundFlash_x">' + discordRow(502, 501, null, discordTile(2)) + '</div>' +
+    discordRow(503, 501, null, '') + discordRow(504, 501, null, discordTile(4)) +
+    discordRow(505, 505, 22, discordTile(5)) + '</ol>');
+  if (!api) return;
+  const { document, downloads } = api;
+  assert.equal(document.querySelectorAll('.xmd-discord-series').length, 2);
+  document.querySelector('#message-accessories-504 .xmd-discord-series').click();
+  await api.idle();
+  assert.deepEqual(downloads.map(file => file.name), [
+    'Discord/2026-12-10_Artist_502_photo-1of1.jpg',
+    'Discord/2026-12-10_Artist_504_photo-1of1.jpg',
+  ]);
+});
+
 test('the published script keeps WebDAV settings empty and uses the same GitHub source for checks and downloads', () => {
   const url = 'https://raw.githubusercontent.com/CMander02/tools/main/tampermonkey/media-downloader.user.js';
   for (const tag of ['downloadURL', 'updateURL']) {
@@ -232,7 +412,7 @@ function directoryDatabase() {
 
 test('browser defaults and legacy site templates use one directory below the Chrome download directory', async () => {
   for (const [host, name] of [['x.com', 'X'], ['www.bilibili.com', 'Bilibili'],
-    ['www.xiaohongshu.com', '小红书'], ['weibo.com', '微博'], ['www.pixiv.net', 'Pixiv']]) {
+    ['www.xiaohongshu.com', '小红书'], ['weibo.com', '微博'], ['www.pixiv.net', 'Pixiv'], ['discord.com', 'Discord']]) {
     const stored = { destination: 'browser', filename: 'example.%ext%' };
     const api = load(host, 'browser', siteStorage(stored));
     assert.equal(api.defaults.folder, name);
@@ -308,7 +488,7 @@ test('manual destination ignores the old Chrome template and writes into the sel
 });
 
 test('all sites use the selected folder directly, including default nonempty templates', () => {
-  for (const host of ['x.com', 'www.bilibili.com', 'www.xiaohongshu.com', 'weibo.com', 'www.pixiv.net']) {
+  for (const host of ['x.com', 'www.bilibili.com', 'www.xiaohongshu.com', 'weibo.com', 'www.pixiv.net', 'discord.com']) {
     const api = load(host);
     const config = settings(api, { destination: 'directory', folder: api.defaults.folder });
     assert.equal(api.filePath(values, config), 'example.jpg');

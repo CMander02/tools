@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         聚合媒体下载
 // @namespace    https://github.com/CMander02/tools
-// @version      1.6.5
-// @description  下载 X、B 站动态、小红书、微博和 Pixiv 的媒体。支持分站目录、设备命名、图片元数据和 WebDAV 后台上传。
+// @version      1.7.0
+// @description  下载 X、B 站动态、小红书、微博、Pixiv 和 Discord 的媒体。支持分站目录、设备命名、图片元数据和 WebDAV 后台上传。
 //
 // @homepageURL  https://github.com/CMander02/tools/tree/main/tampermonkey
 // @downloadURL  https://raw.githubusercontent.com/CMander02/tools/main/tampermonkey/media-downloader.user.js
@@ -18,6 +18,9 @@
 // @match        https://www.weibo.com/*
 // @match        https://s.weibo.com/*
 // @match        https://www.pixiv.net/*
+// @match        https://discord.com/*
+// @match        https://ptb.discord.com/*
+// @match        https://canary.discord.com/*
 //
 // @run-at       document-start
 // @sandbox      raw
@@ -51,6 +54,10 @@
 // @connect      weibocdn.com
 // @connect      miaopai.com
 // @connect      pximg.net
+// @connect      cdn.discordapp.com
+// @connect      media.discordapp.net
+// @connect      images-ext-1.discordapp.net
+// @connect      images-ext-2.discordapp.net
 // @connect      *
 // ==/UserScript==
 
@@ -63,14 +70,15 @@
   const site = location.hostname.endsWith('.bilibili.com') ? 'bili'
     : location.hostname.endsWith('.xiaohongshu.com') ? 'xhs'
       : ['weibo.com', 'www.weibo.com', 's.weibo.com'].includes(location.hostname) ? 'weibo'
-        : location.hostname === 'www.pixiv.net' ? 'pixiv' : 'x';
+        : location.hostname === 'www.pixiv.net' ? 'pixiv'
+          : /^(?:(?:ptb|canary)\.)?discord\.com$/.test(location.hostname) ? 'discord' : 'x';
   const topLevel = window.top === window;
   if (!topLevel && !(site === 'bili' &&
     (location.hostname === 't.bilibili.com' || /^\/(?:opus|dynamic)\//.test(location.pathname)))) return;
   const outerOrigin = location.ancestorOrigins?.[location.ancestorOrigins.length - 1];
   const biliTabOwner = !topLevel && site === 'bili' && (!outerOrigin ||
     ['https://www.bilibili.com', 'https://t.bilibili.com', 'https://space.bilibili.com'].includes(outerOrigin));
-  const siteNames = { x: 'X', bili: 'B 站', xhs: '小红书', weibo: '微博', pixiv: 'Pixiv' };
+  const siteNames = { x: 'X', bili: 'B 站', xhs: '小红书', weibo: '微博', pixiv: 'Pixiv', discord: 'Discord' };
   // X wraps timeline posts in [role="article"] with presentational articles inside.
   // The main post on a detail page is a plain article.
   const ARTICLE = '[role="article"],article:not([role="none"]),article[data-testid="tweet"]';
@@ -86,9 +94,10 @@
   const REMOTE_DEVICE = 'webdav-device-v1';
   const REMOTE_UPLOAD = 'webdav-background-v1';
   const remoteDefaults = { endpoint: '', username: '', password: '' };
+  const discordHosts = ['cdn.discordapp.com', 'media.discordapp.net', 'images-ext-1.discordapp.net', 'images-ext-2.discordapp.net'];
   const mediaHosts = ['x.com', 'twitter.com', 't.co', 'pbs.twimg.com', 'video.twimg.com', 'cdn.syndication.twimg.com',
     'hdslb.com', 'bilibili.com', 'b23.tv', 'xhscdn.com', 'xiaohongshu.com', 'xhslink.com',
-    'weibo.com', 'sinaimg.cn', 'weibocdn.com', 'miaopai.com', 'pximg.net'];
+    'weibo.com', 'sinaimg.cn', 'weibocdn.com', 'miaopai.com', 'pximg.net', ...discordHosts];
   const BILI_DOWNLOAD_REQUEST = 'bili-download-request:';
   const BILI_DIRECTORY_SETTINGS = '#xmd-directory-settings';
   const BILI_TAB_REQUEST = 'bili-tab-request:';
@@ -140,7 +149,7 @@
 
   const defaults = {
     destination: site === 'pixiv' && typeof page.showDirectoryPicker === 'function' ? 'directory' : 'browser',
-    folder: { x: 'X', bili: 'Bilibili', xhs: '小红书', weibo: '微博', pixiv: 'Pixiv' }[site], directoryFolder: '',
+    folder: site === 'bili' ? 'Bilibili' : siteNames[site], directoryFolder: '',
     remoteFolder: '%platform%',
     saveAs: false, conflict: 'uniquify',
     photo: true, video: true, gif: true, live: true, videoJson: false, original: true, quality: 'best',
@@ -152,6 +161,7 @@
       xhs: '%date%_%author%_%postid%_%postname%_%type%-%assetindex%.%ext%',
       weibo: '%date%_%author%_%postid%_%type%-%index%of%total%.%ext%',
       pixiv: '%date%_%author%_%postid%_%type%-%index%of%total%.%ext%',
+      discord: '%date%_%author%_%postid%_%type%-%index%of%total%.%ext%',
     }[site],
     timezone: 'local', titleLength: 70, missing: '',
     metadataMode: 'auto',
@@ -751,7 +761,8 @@
       if (!owner.textComplete) missing.push('post_text_completeness');
     }
     return {
-      ext: source.ext, medianame: (post.platform && item.id) || new URL(source.url).pathname.split('/').at(-1).replace(/\.[^.]+$/, ''),
+      ext: source.ext, medianame: item.mediaName || (post.platform && item.id) ||
+        new URL(source.url).pathname.split('/').at(-1).replace(/\.[^.]+$/, ''),
       platform: siteNames[post.platform || 'x'], device: settings.device || settings.remote?.device, pairedphoto: item.pairedPhoto || '',
       assetindex: item.pairedPhoto || item.photoNumber || index,
       mediaid: item.id, type: item.kind, index, total: siblings.length, index2: String(index).padStart(2, '0'),
@@ -765,7 +776,8 @@
       sourceat: at(post.handle), sourceauthorid: post.authorId, sourcepublished: post.time, sourcetext: post.text,
       outerid: outer.id, outerurl: postUrl(outer), outerauthor: outer.author, outerat: at(outer.handle),
       outerauthorid: outer.authorId, outertext: outer.text, outerpublished: outer.time, layer,
-      repostedby: outer.repostedBy, mediaurl: source.url, alt: item.alt, missing: missing.join(', '),
+      repostedby: outer.repostedBy, mediaurl: post.platform === 'discord' ? source.url.split('?')[0] : source.url,
+      alt: item.alt, missing: missing.join(', '),
       tags: owner.tags?.join('\n'), worktitle: owner.title, worktype: owner.workType, imagerole: item.imageRole,
     };
   }
@@ -1450,6 +1462,7 @@
   function darkMode() {
     if (!document.body) return false;
     if (site === 'weibo' && document.documentElement.dataset.theme === 'dark') return true;
+    if (site === 'discord' && document.documentElement.matches('.theme-dark,.theme-darker,.theme-midnight')) return true;
     const channels = getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g)?.map(Number);
     return Boolean(channels && channels.slice(0, 3).every(value => value < 90) && channels[3] !== 0);
   }
@@ -1579,6 +1592,8 @@
   function showIsolatedDialog(dialog) {
     const host = element('div');
     host.attachShadow({ mode: 'open' }).append(style.cloneNode(true), dialog);
+    // Discord handles Escape at the window and jumps to the latest message.
+    if (site === 'discord') dialog.addEventListener('keydown', event => event.stopPropagation());
     dialog.addEventListener('close', () => host.remove(), { once: true });
     document.body.append(host);
     dialog.showModal();
@@ -1680,11 +1695,12 @@
       const { handle, error } = await directoryPromise;
       if (error) throw error;
       if (settings.feedback) notify(site === 'pixiv' ? '正在读取 Pixiv 作品…' : '正在读取帖子媒体…', [], true);
-      const { posts, warnings } = await resolve();
+      const { posts, warnings, only, independent } = await resolve();
       if (uploadError) warnings.push('WebDAV 后台上传未开始：' + uploadError);
       if (handle && directorySaveFailed) warnings.push('浏览器未能记住所选文件夹，重新打开页面后需再选。');
       const jobs = posts.flatMap((post, layer) => post.media.map((item, position) =>
-        ({ post, layer, item, position })).filter(({ item }) => settings[item.kind]));
+        ({ post, layer: independent ? 0 : layer, item, position }))
+        .filter(({ item }) => settings[item.kind] && (!only || item === only)));
       if (!jobs.length) {
         notify(site === 'pixiv' ? '未找到符合设置的 Pixiv 作品' : '未找到符合设置的图片或视频', warnings);
         return;
@@ -1713,7 +1729,7 @@
       for (const [index, job] of jobs.entries()) {
         if (settings.feedback) notify('正在处理 ' + (index + 1) + '/' + jobs.length + ' 项媒体…', [], true);
         try {
-          const result = await saveMedia(job, posts[0], settings, handle, paths, mirror);
+          const result = await saveMedia(job, independent ? job.post : posts[0], settings, handle, paths, mirror);
           if (result.state === 'saved') saved++;
           else requested++;
           if (result.warning) warnings.push(result.warning);
@@ -1807,6 +1823,10 @@
       scanFrame = 0;
       if (site === 'pixiv') {
         scanPixiv();
+        return;
+      }
+      if (site === 'discord') {
+        scanDiscord();
         return;
       }
       const settings = options();
@@ -2018,6 +2038,8 @@
       const novels = mediaGroup('小说', 'novel', '下载 Pixiv 小说', ['EPUB', 'TXT']);
       field(novels, 'novelFormat', '小说格式', 'select', [['epub', 'EPUB'], ['txt', 'TXT（UTF-8）']]);
       novels.append(element('small', '通过 Chrome 下载 EPUB 时，请在「' + whitelistSetting + '」添加 .epub。手动选择本地文件夹时可直接保存。'));
+    } else if (site === 'discord') {
+      media.append(element('small', '仅下载已加载消息中的图片。连发按同一人相邻的消息分组。'));
     } else if (site !== 'bili') {
       const videos = mediaGroup('视频', 'video', '下载视频', ['MP4']);
       if (site === 'x') {
@@ -2095,6 +2117,7 @@
       xhs: '笔记详情：下载按钮位于分享按钮旁。图片预览：带 all 标记的按钮下载整篇笔记。右键下载按钮可打开设置。',
       weibo: '帖子和视频的操作栏均有下载按钮。展开图片后，带 all 标记的按钮可下载整条微博。右键下载按钮可打开设置。',
       pixiv: '作品和小说详情页：下载按钮位于页面右下角。右键下载按钮可打开设置。',
+      discord: '鼠标移到图片上或打开大图。箭头下载单张，「合集」下载本条消息的图片，「连发」下载同一人这组消息的图片。右键打开设置。',
     }[site]));
     if (site === 'x') field(ui, 'button', '显示下载按钮', 'select', [
       ['media', '媒体帖、引用帖和图片查看器'], ['all', '所有可识别的帖子'],
@@ -2600,13 +2623,7 @@
     const label = route.type === 'novel' ? '下载 Pixiv 小说' : '下载 Pixiv 作品';
     button.title = label + '（右键打开设置）';
     button.setAttribute('aria-label', label);
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('aria-hidden', 'true');
-    const icon = document.createElementNS(svg.namespaceURI, 'path');
-    icon.setAttribute('d', viewerArrow + tray);
-    svg.append(icon);
-    button.append(svg);
+    button.append(downloadIcon(viewerArrow + tray));
     button.addEventListener('click', () => {
       const settings = options();
       enqueueDownload('pixiv:' + key, button, settings, () => resolvePixiv(route, settings));
@@ -2995,6 +3012,164 @@
     return node.currentSrc || node.getAttribute('src') || node.getAttribute('data-src') || '';
   }
 
+  function discordImage(value) {
+    if (!value) return null;
+    const url = asUrl(value);
+    if (!url || url.protocol !== 'https:' || url.username || url.password || url.port ||
+        !discordHosts.includes(url.hostname)) return null;
+    const attachment = !url.hostname.startsWith('images-ext-') &&
+      url.pathname.match(/^\/(?:ephemeral-)?attachments\/\d+\/(\d+)\/[^/]+$/);
+    const proxy = url.hostname !== 'cdn.discordapp.com' && url.pathname.match(/^\/external\/([^/]+)\/https?\/.+/);
+    if (!attachment && !proxy) return null;
+    let filename = url.pathname.split('/').at(-1);
+    try { filename = decodeURIComponent(filename); } catch {}
+    const ext = filename.match(/\.(jpe?g|jfif|apng|png|webp|gif|avif)$/i)?.[1];
+    if (!ext && (attachment || /\.(mp4|mov|webm|m4v|mp3|pdf|zip)$/i.test(filename))) return null;
+    url.hash = '';
+    const photo = url.href;
+    // Only discard rendition options. Discord requires the signed ex, is and hm parameters.
+    if (attachment) url.hostname = 'cdn.discordapp.com';
+    for (const key of ['width', 'height', 'format', 'quality', 'fit', 'crop', 'animated']) {
+      if (url.searchParams.has(key)) url.searchParams.delete(key);
+    }
+    return { kind: 'photo', id: attachment ? attachment[1] : proxy[1], mediaName: filename.replace(/\.[^.]+$/, ''),
+      photo, source: { url: url.href, ext: ext?.toLowerCase() } };
+  }
+
+  function discordTiles(accessories) {
+    const tiles = new Map();
+    const seen = new Set();
+    for (const wrapper of accessories.querySelectorAll('.imageWrapper,[class*="imageWrapper_"]')) {
+      if (wrapper.closest('[class*="embedThumbnail_"],[class*="videoContainer_"],[class*="repliedMessage_"]') ||
+          wrapper.querySelector('video')) continue;
+      // Original links are present even when an offscreen image still has a data: placeholder.
+      const img = wrapper.querySelector('img');
+      const preview = img && discordImage(imageAt(img));
+      const original = discordImage(wrapper.querySelector('a[href]')?.href);
+      const item = original || preview;
+      if (!item || seen.has(item.id)) continue;
+      seen.add(item.id);
+      if (preview?.id === item.id) {
+        item.photo = preview.photo;
+        if (!item.source.url.includes('hm=') && preview.source.url.includes('hm=')) item.source = preview.source;
+      }
+      item.alt = img?.alt || '';
+      tiles.set(wrapper.closest('[class*="mosaicItem_"]') || wrapper, item);
+    }
+    return tiles;
+  }
+
+  function discordTargets() {
+    const targets = new Map();
+    const byImage = new Map();
+    const guild = location.pathname.match(/^\/channels\/(@me|\d+)\//)?.[1];
+    if (!guild) return targets;
+    let previous;
+    for (const row of document.querySelectorAll('li[id^="chat-messages-"]')) {
+      const match = row.id.match(/^chat-messages-(\d+)-(\d+)$/);
+      const article = row.querySelector('[role="article"]');
+      if (!match || !article) continue;
+      const [, channel, id] = match;
+      // Continuations reference the first message's username, even if that message contains only text.
+      const ref = article.getAttribute('aria-labelledby')?.match(/\bmessage-username-(\d+)\b/)?.[1] || id;
+      const header = article.querySelector('[id="message-username-' + id + '"]');
+      const avatar = header?.closest('h3')?.parentElement.querySelector('img[class*="avatar_"]');
+      const authorId = avatar?.src.match(/\/(?:avatars|users)\/(\d+)\//)?.[1] || '';
+      // Jumping to a message wraps its li in a highlight. Compare direct children of the chat list.
+      const slot = row.closest('ol > *') || row;
+      const same = previous && previous.slot === slot.previousElementSibling && previous.channel === channel &&
+        (previous.ref === ref || (authorId && previous.group.authorId === authorId));
+      const group = same ? previous.group : { posts: [], total: 0, authorId,
+        author: (header?.querySelector('[class*="username_"]') || header?.firstChild)?.textContent.trim() || '' };
+      previous = { slot, channel, ref, group };
+      const accessories = article.querySelector('[id="message-accessories-' + id + '"]');
+      if (!accessories) continue;
+      const tiles = discordTiles(accessories);
+      if (!tiles.size) continue;
+      const post = { platform: 'discord', id, url: 'https://discord.com/channels/' + guild + '/' + channel + '/' + id,
+        author: group.author, authorId: group.authorId,
+        text: article.querySelector('[id="message-content-' + id + '"]')?.textContent.trim() || '',
+        textComplete: true, time: published(article.querySelector('time[datetime]')?.dateTime) ||
+          (id.length >= 16 ? published(Number(BigInt(id) >> 22n) + 1420070400000) : ''), media: [...tiles.values()] };
+      group.posts.push(post);
+      group.total += tiles.size;
+      for (const [host, item] of tiles) {
+        const target = { post, item, group };
+        targets.set(host, target);
+        byImage.set(item.id, target);
+      }
+    }
+    for (const modal of document.querySelectorAll('[role="dialog"] [class*="carouselModal_"]')) {
+      const bar = modal.querySelector('[class*="actionButtons_"]');
+      const img = modal.querySelector('[class*="mediaArea_"] img');
+      const current = img && discordImage(imageAt(img));
+      if (!bar || !current) continue;
+      const target = byImage.get(current.id);
+      if (target) {
+        targets.set(bar, { ...target, viewer: true });
+        continue;
+      }
+      // A viewer opened from search can outlive its message in the virtualized list.
+      const media = uniqueAssets([...modal.querySelectorAll('[class*="galleryContainer_"] img')]
+        .map(node => discordImage(imageAt(node))));
+      const index = media.findIndex(item => item.id === current.id);
+      if (index < 0) media.push(current);
+      else media[index] = current;
+      const post = { platform: 'discord', url: location.origin + location.pathname, text: '', media,
+        author: textAt(modal, '[class*="authorName_"]'), time: published(modal.querySelector('time')?.dateTime) };
+      targets.set(bar, { post, item: current, viewer: true });
+    }
+    return targets;
+  }
+
+  function scanDiscord() {
+    const targets = discordTargets();
+    for (const tools of document.querySelectorAll('.xmd-discord-tools')) {
+      if (!targets.has(tools.parentElement)) tools.remove();
+    }
+    for (const [host, { post, group, viewer }] of targets) {
+      const count = post.media.length;
+      const total = group?.total || count;
+      let tools = host.querySelector(':scope > .xmd-discord-tools');
+      const sizes = count + ':' + total;
+      if (tools?.dataset.sizes === sizes) continue;
+      tools?.remove();
+      tools = element('span');
+      tools.className = 'xmd-discord-tools' + (viewer ? '' : ' xmd-discord-tile');
+      tools.dataset.sizes = sizes;
+      function add(scope, label, caption) {
+        const button = element('button', caption);
+        button.type = 'button';
+        button.className = 'xmd-native xmd-discord-' + scope;
+        button.title = label + '（右键打开设置）';
+        button.setAttribute('aria-label', label);
+        if (!caption) button.append(downloadIcon(viewerArrow + tray));
+        button.addEventListener('click', event => {
+          event.preventDefault();
+          event.stopPropagation();
+          // Resolve again after a carousel slide change, a new message, or reuse of a list row.
+          const target = discordTargets().get(host);
+          if (!target || (scope === 'series' && !target.group)) return notify('未找到当前图片，请等待图片加载后重试。');
+          const posts = scope === 'series' ? target.group.posts : [target.post];
+          const only = scope === 'single' ? target.item : null;
+          const key = only?.id || posts[0].id || posts[0].media[0].id;
+          enqueueDownload('discord:' + scope + ':' + key, button, options(), () =>
+            ({ posts, only, independent: true, warnings: [] }));
+        });
+        tools.append(button);
+      }
+      add('single', '下载这张图片');
+      if (count > 1) add('album', '下载本条消息的全部 ' + count + ' 张图片', '合集 ' + count);
+      if (total > count) add('series', '下载同一人连发的 ' + total + ' 张图片', '连发 ' + total);
+      tools.addEventListener('contextmenu', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        openSettings();
+      });
+      host.append(tools);
+    }
+  }
+
   function biliDomPost(root) {
     const detail = root.matches('.opus-detail');
     const content = detail ? root.querySelector('.bili-opus-view') || root : root;
@@ -3240,6 +3415,12 @@
     '.xmd-native svg{display:block;width:var(--xmd-native-size,20px);height:var(--xmd-native-size,20px);flex:none;fill:currentColor}',
     '.xmd-native:hover,.xmd-native:focus-visible{background:color-mix(in srgb,currentColor 10%,transparent)}',
     '.xmd-native:disabled{opacity:.55;cursor:progress}',
+    '.xmd-discord-tools{display:inline-flex;align-items:center;gap:2px;flex:none;flex-wrap:wrap}',
+    '.xmd-discord-tools .xmd-native{height:28px;min-width:28px;padding:0 6px;border-radius:6px;color:#fff;background:rgba(24,25,28,.88);font:600 12px/1 system-ui,sans-serif;white-space:nowrap;--xmd-native-size:16px}',
+    '.xmd-discord-tools .xmd-native:is(:hover,:focus-visible){background:#4752c4}',
+    '.xmd-discord-tile{position:absolute;z-index:3;top:6px;left:6px;max-width:calc(100% - 12px);opacity:0;pointer-events:none}',
+    ':hover>.xmd-discord-tile,.xmd-discord-tile:focus-within,.xmd-discord-tile:has(:disabled){opacity:1;pointer-events:auto}',
+    '@media(hover:none){.xmd-discord-tile{opacity:1;pointer-events:auto}}',
     '.xmd-bili-slot{flex:0 1 auto;display:flex;align-items:center;min-width:24px;inline-size:104px}',
     '.xmd-bili-slot .xmd-native{width:100%;justify-content:flex-start}',
     '.side-toolbar__box .xmd-native{width:100%;min-height:42px;margin-block-start:16px;flex-direction:column;gap:4px;font:inherit;font-size:12px;line-height:14px}',
@@ -3344,6 +3525,16 @@
     });
   }
 
+  function downloadIcon(shape) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', shape);
+    svg.append(path);
+    return svg;
+  }
+
   function attachNative(anchor, container, variant, resolve) {
     let button = container.querySelector('.xmd-native');
     if (!button) {
@@ -3353,14 +3544,8 @@
       const label = { bili: '下载动态图片', xhs: '下载整篇笔记媒体', weibo: '下载整条微博媒体' }[site];
       button.title = label + '（右键打开设置）';
       button.setAttribute('aria-label', label);
-      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      svg.setAttribute('viewBox', '0 0 24 24');
-      svg.setAttribute('aria-hidden', 'true');
-      const path = document.createElementNS(svg.namespaceURI, 'path');
       const viewerIcon = variant === 'xmd-xhs-all' && anchor.querySelector('svg path')?.getAttribute('d');
-      path.setAttribute('d', site === 'xhs' ? viewerIcon || xhsDownloadPath : viewerArrow + tray);
-      svg.append(path);
-      button.append(svg);
+      button.append(downloadIcon(site === 'xhs' ? viewerIcon || xhsDownloadPath : viewerArrow + tray));
       if (variant === 'xmd-xhs-all' || variant === 'xmd-weibo-all') {
         const badge = element('span', 'all');
         badge.setAttribute('aria-hidden', 'true');
@@ -3527,7 +3712,7 @@
     }
   }
 
-  try { if (site !== 'pixiv') watchPageResponses(site === 'x' ? xApi : otherApi, site === 'x' ? captureJson : captureOther); }
+  try { if (site !== 'pixiv' && site !== 'discord') watchPageResponses(site === 'x' ? xApi : otherApi, site === 'x' ? captureJson : captureOther); }
   catch (error) { console.debug('[聚合媒体下载]', error); }
   if (site === 'x') watchInitialXData();
   registerMenus();
@@ -3544,6 +3729,7 @@
     const observer = new MutationObserver(scheduleScan);
     const attributeFilter = ['href', 'src', 'srcset', 'poster', 'data-testid'];
     if (site === 'x') attributeFilter.push('role', 'data-href', 'data-engagement-action', 'data-slot');
+    if (site === 'discord') attributeFilter.push('id', 'aria-labelledby');
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter });
     const theme = new MutationObserver(scheduleScan);
     for (const root of [document.documentElement, document.body]) {
