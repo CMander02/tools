@@ -889,6 +889,158 @@ test('WebDAV is opt-in, keeps credentials out of media and mirrors the local fil
   assert.deepEqual(JSON.parse(await uploads.at(-2).data.text()), { filename: '123_TestPC.jpg', device_name: 'TestPC' });
 });
 
+const samplePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+const sampleWebp = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
+
+function jpegPacket(xml) {
+  const data = Buffer.from('http://ns.adobe.com/xap/1.0/\0' + xml);
+  const size = data.length + 2;
+  return Buffer.concat([Buffer.from([255, 216, 255, 225, size >> 8, size & 255]), data, Buffer.from([255, 217])]);
+}
+
+function metadataDom(t) {
+  try { require.resolve('jsdom'); }
+  catch { t.skip('Install jsdom to test embedded image metadata'); return; }
+  const dom = new (require('jsdom').JSDOM)('');
+  t.after(() => dom.window.close());
+  return dom.window;
+}
+
+async function uploadFixture(dom, bytes, { host = 'www.xiaohongshu.com', platform = 'xhs', mode = 'auto',
+  mirror = false, conflict = false, video = false, novel = false } = {}) {
+  const uploaded = [];
+  let staged;
+  const storage = { 'webdav-device-v1': 'TestPC', 'webdav-settings-v1': { endpoint: 'https://media.invalid/dav/' } };
+  const api = load(host, 'browser', {
+    DOMParser: dom.DOMParser, XMLSerializer: dom.XMLSerializer,
+    GM_getValue: (key, fallback) => storage[key] ?? fallback,
+    GM_xmlhttpRequest(req) {
+      if (req.method === 'GET') return req.onload({ status: 200, response: new Blob([bytes]) });
+      if (req.method === 'PUT') staged = req.data;
+      if (req.method === 'MOVE' && conflict) {
+        conflict = false;
+        return req.onload({ status: 412 });
+      }
+      if (req.method === 'MOVE') uploaded.push(staged);
+      req.onload({ status: 201 });
+    },
+  });
+  const config = { ...api.options(), metadataMode: mode, filename: '%postid%.%ext%', feedback: false,
+    destination: mirror ? 'browser' : 'remote', backgroundUpload: mirror, novelFormat: 'txt', videoJson: video };
+  const source = { url: 'https://i0.hdslb.com/demo.jpg', ext: 'jpg' };
+  const item = video ? { kind: 'video', variants: [{ url: 'https://video.twimg.com/demo.mp4' }] }
+    : novel ? { kind: 'novel' } : { kind: 'photo', source };
+  const post = { platform, id: '123', title: '笔记', text: 'A & B', textComplete: true, author: '作者',
+    url: 'https://' + host + '/123', media: [item], tags: [],
+    novel: { content: 'Text', coverUrl: 'https://i.pximg.net/cover.png' } };
+  if (mirror) {
+    api.enqueueDownload(post.id, null, config, () => ({ posts: [post], warnings: [] }));
+    await api.idle();
+    await api.uploaded();
+  } else {
+    config.remote = api.configuredWebdav();
+    await api.saveMedia({ post, item, layer: 0, position: 0 }, post, config, null, new Set());
+  }
+  return { uploaded, local: api.downloads.map(file => file.url) };
+}
+
+test('all six sites embed device and filename once for WebDAV images, including mirrored downloads', async t => {
+  const dom = metadataDom(t);
+  if (!dom) return;
+  const packet = '<?xpacket begin=""?><x:xmpmeta xmlns:x="adobe:ns:meta/">' +
+    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
+    '<rdf:Description rdf:about="" xmlns:art="urn:test" art:Original="kept"/>' +
+    '</rdf:RDF></x:xmpmeta><?xpacket end="w"?>\0';
+  for (const [host, platform, bytes, ext, mirror] of [
+    ['www.xiaohongshu.com', 'xhs', jpegPacket(packet), 'jpg', true],
+    ['www.bilibili.com', 'bili', samplePng, 'png', false],
+    ['x.com', 'x', sampleWebp, 'webp', true],
+    ['weibo.com', 'weibo', samplePng, 'png', true],
+    ['www.pixiv.net', 'pixiv', samplePng, 'png', false],
+    ['discord.com', 'discord', sampleWebp, 'webp', false],
+  ]) {
+    const { uploaded, local } = await uploadFixture(dom, bytes, { host, platform, mirror });
+    assert.equal(uploaded.length, 1, host);
+    assert.deepEqual(local, mirror ? uploaded : []);
+    const data = Buffer.from(await uploaded[0].arrayBuffer());
+    const start = data.indexOf('<x:xmpmeta');
+    assert.ok(start > 0, host);
+    const xml = data.toString('utf8', start, data.indexOf('</x:xmpmeta>') + 12);
+    const doc = new dom.DOMParser().parseFromString(xml, 'application/xml');
+    const ns = 'urn:local:x-media-downloader:' + (platform === 'pixiv' ? 'pixiv:' : '') + '1.0';
+    const get = key => doc.getElementsByTagNameNS(ns, key)[0]?.textContent;
+    assert.equal(get('device_name'), 'TestPC');
+    assert.equal(get('filename'), 'TestPC_123.' + ext);
+    assert.equal(get('description'), 'A & B');
+    if (ext === 'jpg') assert.match(xml, /Original="kept"/);
+    if (ext === 'png') assert.ok(start < data.indexOf('IDAT'));
+    if (ext === 'webp') assert.equal(data.readUInt32LE(4), data.length - 8);
+  }
+});
+
+test('PNG rewrites a late XMP chunk before IDAT without duplicating it or changing other chunks', async t => {
+  const dom = metadataDom(t);
+  if (!dom) return;
+  const [first] = (await uploadFixture(dom, samplePng)).uploaded;
+  const data = Buffer.from(await first.arrayBuffer());
+  const start = data.indexOf('iTXt') - 4;
+  const chunk = data.subarray(start, start + data.readUInt32BE(start) + 12);
+  const late = Buffer.concat([samplePng.subarray(0, -12), chunk, samplePng.subarray(-12)]);
+  const { uploaded } = await uploadFixture(dom, late);
+  assert.equal(uploaded.length, 1);
+  const output = Buffer.from(await uploaded[0].arrayBuffer());
+  const end = start + output.readUInt32BE(start) + 12;
+  assert.equal(output.indexOf('iTXt'), start + 4);
+  assert.equal(output.lastIndexOf('iTXt'), start + 4);
+  assert.deepEqual(Buffer.concat([output.subarray(0, start), output.subarray(end)]), samplePng);
+});
+
+test('WebDAV records the final filename in XMP on collision without changing the local copy', async t => {
+  const dom = metadataDom(t);
+  if (!dom) return;
+  const { uploaded, local } = await uploadFixture(dom, samplePng, { conflict: true, mirror: true });
+  assert.equal(uploaded.length, 1);
+  assert.equal(local.length, 1);
+  assert.match(await local[0].text(), />TestPC_123\.png</);
+  const saved = await uploaded[0].text();
+  assert.match(saved, />TestPC_123 \(2\)\.png</);
+  assert.doesNotMatch(saved, />TestPC_123\.png</);
+  assert.match(saved, />TestPC</);
+});
+
+test('WebDAV keeps explicit JSON, failed embeds and video metadata', async t => {
+  const dom = metadataDom(t);
+  if (!dom) return;
+  for (const [bytes, options] of [
+    [jpegPacket('<invalid>\0xml</invalid>'), {}], [Buffer.from('GIF89a'), {}],
+    [samplePng, { mode: 'json' }], [samplePng, { mode: 'both' }], [Buffer.from('video'), { video: true }],
+  ]) {
+    const { uploaded } = await uploadFixture(dom, bytes, options);
+    assert.equal(uploaded.length, 2);
+    const metadata = JSON.parse(await uploaded[1].text());
+    assert.equal(metadata.device_name, 'TestPC');
+    assert.equal(metadata.description, 'A & B');
+    assert.equal(metadata.media_type, options.video ? 'video' : 'photo');
+    const saved = Buffer.from(await uploaded[0].arrayBuffer());
+    if (options.mode === 'both') assert.ok(saved.includes('device_name'));
+    else assert.deepEqual(saved, bytes);
+  }
+  const { uploaded } = await uploadFixture(dom, Buffer.from('GIF89a'), { conflict: true });
+  assert.equal(JSON.parse(await uploaded[1].text()).filename, 'TestPC_123 (2).gif');
+});
+
+test('Pixiv TXT cover uses XMP while the book keeps its WebDAV JSON', async t => {
+  const dom = metadataDom(t);
+  if (!dom) return;
+  for (const mirror of [true, false]) {
+    const { uploaded } = await uploadFixture(dom, samplePng, { host: 'www.pixiv.net', platform: 'pixiv', novel: true, mirror });
+    assert.equal(uploaded.length, 3);
+    assert.match(await uploaded[0].text(), /device_name[^>]*>TestPC</);
+    assert.match(await uploaded[1].text(), /TestPC_123_cover-1.png/);
+    assert.equal(JSON.parse(await uploaded[2].text()).filename, 'TestPC_123.txt');
+  }
+});
+
 test('Pixiv downloads all original pages with their own filenames and post tags', async () => {
   const png = new Blob([Buffer.from('89504e470d0a1a0a', 'hex')], { type: 'image/png' });
   const url = 'https://i.pximg.net/img-original/';

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         聚合媒体下载
 // @namespace    https://github.com/CMander02/tools
-// @version      1.7.1
+// @version      1.7.2
 // @description  下载 X、B 站动态、小红书、微博、Pixiv 和 Discord 的媒体。支持分站目录、设备命名、图片元数据和 WebDAV 后台上传。
 //
 // @homepageURL  https://github.com/CMander02/tools/tree/main/tampermonkey
@@ -919,7 +919,8 @@
       if (marker === 0xe1 && ascii(bytes, offset + 2, jpegXmp.length) === jpegXmp) {
         if (replace) throw new Error('图片含多个 XMP 段');
         replace = [start, end];
-        previous = decoder.decode(bytes.subarray(offset + 2 + jpegXmp.length, end));
+        // Some JPEG encoders include a NUL terminator after the XMP packet.
+        previous = decoder.decode(bytes.subarray(offset + 2 + jpegXmp.length, end)).replace(/\0+$/, '');
       }
       offset = end;
     }
@@ -973,6 +974,7 @@
   async function pngWithXmp(bytes, metadata, preserve) {
     const view = new DataView(bytes.buffer);
     let offset = 8;
+    let firstIdat;
     let previous = '';
     let replace = null;
     while (offset + 12 <= bytes.length) {
@@ -980,15 +982,20 @@
       const type = ascii(bytes, offset + 4, 4);
       const end = offset + size + 12;
       if (end > bytes.length) break;
+      if (type === 'IDAT') firstIdat ??= offset;
       if (type === 'IEND') {
+        if (firstIdat === undefined) throw new Error('PNG 缺少 IDAT 数据段');
         const header = encoder.encode(pngXmp + '\0\0\0\0\0');
         const xml = xmpPacket(metadata, previous, preserve);
         const content = new Uint8Array(header.length + xml.length);
         content.set(header, 0);
         content.set(xml, header.length);
         const chunk = pngChunk('iTXt', content);
-        const [start, finish] = replace || [offset, offset];
-        return new Blob([bytes.subarray(0, start), chunk, bytes.subarray(finish)], { type: 'image/png' });
+        // Some readers stop scanning for metadata at the first image data chunk.
+        const [start, finish] = replace || [firstIdat, firstIdat];
+        const insert = Math.min(start, firstIdat);
+        return new Blob([bytes.subarray(0, insert), chunk, bytes.subarray(insert, start), bytes.subarray(finish)],
+          { type: 'image/png' });
       }
       const hasXmpKeyword = size > pngXmp.length && ['iTXt', 'tEXt', 'zTXt'].includes(type) &&
         ascii(bytes, offset + 8, pngXmp.length + 1) === pngXmp + '\0';
@@ -1254,15 +1261,20 @@
       else if (status !== 201) throw webdavError('创建远程子文件夹', status);
       config.folders.add(folder);
     }
-    const blob = typeof payload === 'string' ? await request(payload, 'blob', 300000) : payload;
+    if (typeof payload === 'string') payload = await request(payload, 'blob', 300000);
     const staging = folder + '.upload-' + crypto.randomUUID() + '.part';
     const dot = filename.lastIndexOf('.');
     try {
-      const sent = await webdav(config, 'PUT', staging, { 'Content-Type': blob.type || 'application/octet-stream' }, blob);
-      if (sent !== 201 && sent !== 204) throw webdavError('上传文件', sent);
+      let staged;
       for (let index = 1; index <= 1000; index++) {
         const name = index === 1 ? filename : filename.slice(0, dot) + ' (' + index + ')' + filename.slice(dot);
         const target = folder + name;
+        const blob = typeof payload === 'function' ? await payload(name) : payload;
+        if (blob !== staged) {
+          const sent = await webdav(config, 'PUT', staging, { 'Content-Type': blob.type || 'application/octet-stream' }, blob);
+          if (sent !== 201 && sent !== 204) throw webdavError('上传文件', sent);
+          staged = blob;
+        }
         const status = await webdav(config, 'MOVE', staging, { Destination: webdavUrl(config, target), Overwrite: 'F' });
         if (status === 201 || status === 204) return { state: 'saved', path: target };
         if (status !== 412 || exactPath) throw webdavError('保存远程文件', status);
@@ -1290,8 +1302,10 @@
   const filenameOf = path => path.split('/').at(-1);
 
   function renderMetadata(values, settings) {
-    return Object.fromEntries(Object.entries(settings.metadata).map(([key, value]) =>
+    const metadata = Object.fromEntries(Object.entries(settings.metadata).map(([key, value]) =>
       [key, render(value, values, settings.missing)]));
+    if (values.type === 'photo' && values.device) metadata.device_name ??= values.device;
+    return metadata;
   }
 
   async function photoOutput(photo, values, settings) {
@@ -1299,7 +1313,9 @@
     const sidecar = ['json', 'both'].includes(mode);
     if (!['auto', 'both'].includes(mode)) return { payload: photo.blob, sidecar };
     try {
-      return { payload: await embedPhoto(photo, renderMetadata(values, settings), values.platform === 'Pixiv'), sidecar };
+      const metadata = renderMetadata(values, settings);
+      const payload = await embedPhoto(photo, metadata, values.platform === 'Pixiv');
+      return { payload, sidecar, embedded: metadata };
     } catch (error) {
       return { payload: photo.blob, sidecar: true, reason: error.message };
     }
@@ -1334,28 +1350,46 @@
     const values = contextFor(post, outer, layer, item, source, position, settings);
     const path = mediaPath(values, settings, paths);
     values.filename = filenameOf(path);
-    const output = photo ? await photoOutput(photo, values, settings) : null;
-    const payload = output?.payload || (item.ugoira ? await request(source.url, 'blob', 300000, item.headers) : source.url);
-    if (item.ugoira && ascii(new Uint8Array(await payload.slice(0, 4).arrayBuffer()), 0, 4) !== 'PK\x03\x04') {
+    const output = photo ? await photoOutput(photo, values, settings) : {
+      payload: item.ugoira ? await request(source.url, 'blob', 300000, item.headers) : source.url,
+      sidecar: settings.videoJson || item.ugoira, frames: item.ugoira,
+    };
+    if (item.ugoira && ascii(new Uint8Array(await output.payload.slice(0, 4).arrayBuffer()), 0, 4) !== 'PK\x03\x04') {
       throw new Error('Pixiv 未返回有效的动图 ZIP');
     }
-    const sidecar = output ? output.sidecar : settings.videoJson || item.ugoira;
     let metadataNotice = '';
-    if (output?.reason && !['gif', 'avif'].includes(source.ext)) {
+    if (output.reason && !['gif', 'avif'].includes(source.ext)) {
       metadataNotice = values.filename + ' 的 XMP 已改存 JSON（' + output.reason + '）';
     }
-    const saved = await savePreparedMedia(payload, path, values, settings, handle, sidecar, item.ugoira);
+    const saved = await savePreparedMedia(output, path, values, settings, handle);
     if (mirror) {
       const remotePath = mediaPath(values, mirror.settings, mirror.paths);
-      mirror.enqueue(path, () => savePreparedMedia(payload, remotePath, values, mirror.settings, null, sidecar, item.ugoira));
+      mirror.enqueue(path, () => savePreparedMedia(output, remotePath, values, mirror.settings, null));
     }
     return { state: saved.state, warning: saved.warning || metadataNotice };
   }
 
-  async function savePreparedMedia(payload, path, values, settings, handle, sidecar, frames) {
-    const saved = await saveFile(payload, path, settings, handle);
-    if (sidecar || settings.destination === 'remote') {
-      const filename = filenameOf(saved.path);
+  async function savePreparedMedia({ payload, sidecar, frames, embedded }, path, values, settings, handle) {
+    const remote = settings.destination === 'remote';
+    let embeddedName = embedded?.filename;
+    // A failed MOVE can change the final name. Only rebuild XMP for the new candidate.
+    async function namedPhoto(name) {
+      embeddedName = embedded.filename;
+      if (name === embeddedName) return payload;
+      try {
+        const photo = { bytes: new Uint8Array(await payload.arrayBuffer()), source: { ext: values.ext } };
+        const renamed = await embedPhoto(photo, { filename: name }, site === 'pixiv');
+        embeddedName = name;
+        return renamed;
+      } catch {
+        return payload; // Keep the original and record the actual name in JSON.
+      }
+    }
+    const file = remote && embeddedName && embeddedName === values.filename ? namedPhoto : payload;
+    const saved = await saveFile(file, path, settings, handle);
+    const filename = filenameOf(saved.path);
+    const needsReceipt = remote && (embeddedName !== filename || embedded?.device_name !== settings.remote.device);
+    if (sidecar || needsReceipt) {
       const metadata = sidecar ? renderMetadata({ ...values, filename }, settings) : {};
       if (frames) metadata.frames = frames;
       try {
@@ -2032,6 +2066,7 @@
       ['both', '图片写入 XMP，同时保存图片 JSON'],
       ['json', '仅保存图片 JSON'], ['off', '关闭图片元数据'],
     ]);
+    photos.append(element('small', '图片写入 XMP 时会附上已设置的设备名。自动模式下，文件名和设备名已写入图片时，WebDAV 不再另存 JSON。'));
     if (site === 'pixiv') {
       const animation = mediaGroup('动图', 'gif', '下载 Pixiv 动图', ['ZIP', 'JSON']);
       animation.append(element('small', '下载 Pixiv 提供的帧文件 ZIP 和记录每帧时长的 JSON。'));
@@ -2557,14 +2592,11 @@
             sidecar: output.sidecar, metadata: renderMetadata(metadataValues, settings) });
           images.set(key, imagePath);
         } else {
-          const saved = await saveFile(output.payload, imagePath, settings, handle);
+          const saved = await savePreparedMedia(output, imagePath, metadataValues, settings, handle);
           metadataValues.filename = filenameOf(saved.path);
           images.set(key, metadataValues.filename);
           if (mirror) mirrorImages.push({ key, imageSuffix, output, metadataValues });
-          if (output.sidecar || settings.destination === 'remote') {
-            await saveMetadata(output.sidecar ? renderMetadata(metadataValues, settings) : {},
-              saved.path, settings, handle);
-          }
+          if (saved.warning) warnings.push(saved.warning);
         }
         if (output.reason) warnings.push(key + ' 的 XMP 已改存 JSON（' + output.reason + '）');
       } catch (error) {
@@ -2587,13 +2619,13 @@
         const remoteImages = new Map();
         const remoteWarnings = [];
         for (const { key, imageSuffix, output, metadataValues } of mirrorImages) {
-          const image = await savePreparedMedia(output.payload, remotePath.slice(0, -4) + imageSuffix,
-            metadataValues, mirror.settings, null, output.sidecar);
+          const image = await savePreparedMedia(output, remotePath.slice(0, -4) + imageSuffix,
+            metadataValues, mirror.settings, null);
           remoteImages.set(key, filenameOf(image.path));
           if (image.warning) remoteWarnings.push(image.warning);
         }
-        const book = await savePreparedMedia(ebook ? payload : textFile(remoteImages), remotePath,
-          values, mirror.settings, null, false);
+        const book = await savePreparedMedia({ payload: ebook ? payload : textFile(remoteImages) }, remotePath,
+          values, mirror.settings, null);
         if (book.warning) remoteWarnings.push(book.warning);
         return { warning: remoteWarnings.join('\n') };
       });
