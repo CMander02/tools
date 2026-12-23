@@ -12,6 +12,7 @@
 ## 修改约定
 
 - 将 skill 放在 `plugins/<plugin>/skills/<skill-name>/SKILL.md`。YAML 中的 `name` 与目录名一致。`description` 说明用途和适用场景。
+- 在 YAML 的 `metadata` 下用字符串记录 skill 版本，例如 `version: "0.1"`。插件包版本由 `plugin.json` 单独管理。更新 `better-test` 时，同步根目录的下载副本 `better-test.md`。
 - 将 skill 专用的参考文档放在对应 skill 的 `references/`。引用配套文件时，使用相对于 skill 目录或插件目录的路径。检查插件安装后的副本能找到这些文件。
 - 新增或移动插件时，同步核对插件的 `plugin.json`、marketplace 条目和 README。新增或移动 skill 时，更新 README 的插件清单。
 - 修改安装流程时，三个入口应接受相同的插件名，并在 Codex 命令失败时返回非零退出码。

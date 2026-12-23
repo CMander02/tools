@@ -18,6 +18,8 @@ description: |
   若涉及多平台或用户直接扔链接，用此 skill。
 
 allowed-tools: Bash Write
+metadata:
+  version: "0.1"
 ---
 
 # omni-fetch — 统一内容抓取

@@ -1,7 +1,8 @@
 ---
 name: test-budget
 description: 改代码、修缺陷或重构时，决定哪些检查可以省、哪些需要跑、何时停止。也用于清理重复用例、缩短测试耗时和排查偶发失败。
-version: "0.1"
+metadata:
+  version: "0.1"
 ---
 
 # 按改动选择测试

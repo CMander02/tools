@@ -1,6 +1,8 @@
 ---
 name: codex
 description: Use when the user asks to run Codex CLI (codex exec, codex resume) or references OpenAI Codex for code analysis, code review, or automated editing
+metadata:
+  version: "0.1"
 ---
 
 # Codex Skill Guide

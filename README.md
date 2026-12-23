@@ -6,11 +6,11 @@
 
 | 插件 | Skills |
 | --- | --- |
-| [general](plugins/general) | `plain-rigorous-writing`（说人话）、`visualization`（数据与架构可视化）、[`sglang-omni-coding-style`](plugins/general/skills/sglang-omni-coding-style/SKILL.md)（Python 编码规范）、[`test-budget`](plugins/general/skills/test-budget/SKILL.md)（选择测试范围、维护测试套件）、[`better-test`](plugins/general/skills/better-test/SKILL.md)（设计与评审回归测试） |
-| [ai-tools](plugins/ai-tools) | `codex`、`gemini-cli`、`roundtable` |
-| [web](plugins/web) | `omni-fetch`、`web-parse`、`xhs-fetch`、`xiaoyuzhou-fetch`、`zhihu-fetch` |
+| [general](plugins/general) | [`plain-rigorous-writing`](plugins/general/skills/plain-rigorous-writing/SKILL.md)（说人话）、[`visualization`](plugins/general/skills/visualization/SKILL.md)（数据与架构可视化）、[`visualization-codex`](plugins/general/skills/visualization-codex/SKILL.md)（Codex 聊天内的 Pele 结构图）、[`sglang-omni-coding-style`](plugins/general/skills/sglang-omni-coding-style/SKILL.md)（Python 编码规范）、[`test-budget`](plugins/general/skills/test-budget/SKILL.md)（选择测试范围、维护测试套件）、[`better-test`](plugins/general/skills/better-test/SKILL.md)（设计与评审回归测试） |
+| [ai-tools](plugins/ai-tools) | [`codex`](plugins/ai-tools/skills/codex/SKILL.md)、[`gemini-cli`](plugins/ai-tools/skills/gemini-cli/SKILL.md)、[`roundtable`](plugins/ai-tools/skills/roundtable/SKILL.md) |
+| [web](plugins/web) | [`omni-fetch`](plugins/web/skills/omni-fetch/SKILL.md)、[`web-parse`](plugins/web/skills/web-parse/SKILL.md)、[`xhs-fetch`](plugins/web/skills/xhs-fetch/SKILL.md)、[`xiaoyuzhou-fetch`](plugins/web/skills/xiaoyuzhou-fetch/SKILL.md)、[`zhihu-fetch`](plugins/web/skills/zhihu-fetch/SKILL.md) |
 
-`general` 收录跨项目、跨领域使用的技能，例如日常表达润色与图表可视化。
+`general` 收录跨项目、跨领域使用的技能，例如日常表达润色与图表可视化。`visualization` 是通用入口，两端共用 Pele 的节点配色规则。Codex 聊天内的结构图由 `visualization-codex` 提供内嵌展示。
 
 `test-budget` 帮你决定本次跑哪些检查。清理旧用例、缩短测试耗时或排查偶发失败时，再查阅[测试维护规则](plugins/general/skills/test-budget/references/maintenance.md)。
 

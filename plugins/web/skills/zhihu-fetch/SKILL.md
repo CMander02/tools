@@ -2,6 +2,8 @@
 name: zhihu-fetch
 description: 抓取知乎专栏文章（zhuanlan.zhihu.com/p/...）的完整内容并导出为 Obsidian Markdown 文件。使用场景：(1) 用户提供知乎专栏链接要求保存或导出 (2) 用户说"抓取知乎"、"保存知乎文章"、"导出知乎到 Obsidian" (3) 需要获取文章元数据（作者UUID、发布时间、互动量、评论区）
 allowed-tools: Bash Read Write
+metadata:
+  version: "0.1"
 ---
 
 # Zhihu Fetch Skill

@@ -9,6 +9,8 @@ description: >-
   regression calibration, contours, or 2D vector fields, 3D surfaces,
   isosurfaces, streamlines, or volumetric fields, or aligned multi-metric
   tables and formula explorers.
+metadata:
+  version: "0.1"
 ---
 
 # Visualization
@@ -18,7 +20,7 @@ Produce deterministic figures, diagrams, 3D renders, and interactive comparison 
 Three commitments govern every figure built with this skill:
 
 1. **Compute geometry deterministically.** Run the bundled Node (`pele`, `@observablehq/plot` + `linkedom`) or Python (`pyvista`) engines instead of hand-calculating raw SVG coordinates or guessing layout bounds.
-2. **Separate engineering chrome from scientific color scales.** Structural diagrams inherit neutral surface tokens; scientific plots encode data strictly with colorblind-safe categorical, perceptually uniform sequential, or zero-centered diverging palettes.
+2. **Use color according to the visual's purpose.** Structural diagrams use tinted nodes and neutral edges by default. Scientific plots encode data with colorblind-safe categorical, perceptually uniform sequential, or zero-centered diverging palettes.
 3. **Match the user's language for captions and labels.** Unless the user instructs otherwise, write all figure titles, subtitles, captions, node labels, axis labels, legends, table headers, and source-panel summaries in the language used by the user (preserving standard international unit symbols, mathematical variables, and code identifiers as-is).
 
 Paths below are relative to this skill's directory (`<SKILL_DIR>`). Read only the single reference file that matches your target figure category.
@@ -43,7 +45,8 @@ Classify the visual task into one of the four categories below, read its referen
 1. **Trigger**: Standard Mermaid diagrams (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, `erDiagram`, `gitGraph`, `gantt`, `sankey-beta`, `kanban`, `ishikawa`, `timeline`, `mindmap`, `architecture-beta`, `packet-beta`) and `pele` extension diagrams (`railroad-ebnf-beta`, `swimlane-beta`, `agentflow-beta`, `eventmodeling`, `cynefin-beta`, `usecase-beta`).
 2. **Engine**: Run `node "<SKILL_DIR>/scripts/render-pele.mjs"` to pre-render deterministic `<svg>`.
 3. **Reference**: Read [references/01-structural-pele.md](references/01-structural-pele.md) before rendering.
-4. **Core constraints**: Keep node count `<= 18` per diagram, bind `--pele-bg` to a solid background variable (`var(--background)`), and include a default-expanded `<details open>` panel showing the raw Mermaid source directly below the SVG. (Exception: when editing plain `.md` files inside a code repository such as `README.md`, write standard fenced ```` ```mermaid ```` blocks directly and omit `pele`-exclusive headers.)
+4. **Delivery**: For an inline structural diagram in Codex chat, follow the sibling [Codex delivery guide](../visualization-codex/SKILL.md). For other hosts, use the matching section below. When editing repository Markdown, write a standard fenced `mermaid` block in the target file and use syntax supported by its renderer.
+5. **Core constraints**: Keep node count `<= 18` per diagram. For Pele SVGs, bind `--pele-bg` to a solid surface, use the structural guide's node and edge colors, and include a default-expanded `<details open>` panel with the raw Mermaid source below the SVG.
 
 ### 2. 2D Scientific & Statistical Plots
 
@@ -134,7 +137,7 @@ Choose the HTML wrapper according to the runtime environment.
       --pele-fg: var(--foreground);
       --pele-muted: var(--muted-foreground);
       --pele-line: var(--foreground);
-      --pele-surface: var(--card);
+      --pele-surface: color-mix(in srgb, var(--blue, var(--primary)) 14%, var(--card));
       --pele-surface-alt: var(--content);
       --pele-border: var(--card-border);
       --pele-accent: var(--primary);
@@ -181,4 +184,4 @@ Before delivering any figure:
 3. For `Observable Plot` charts, do both axes include physical units, and are sample size $n$, uncertainty bands/bars, and reference baselines visible?
 4. Are all Markdown/HTML numeric columns right-aligned with `tabular-nums`?
 5. Unless instructed otherwise, are all captions, titles, axis/node labels, and headers written in the user's prompt language?
-6. Does the final artifact avoid unallowlisted external CDN scripts and stay within `<= 450px` when embedded inline?
+6. Does the final artifact avoid unallowlisted external CDN scripts and fit the selected host's inline size constraints?

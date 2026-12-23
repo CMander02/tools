@@ -5,6 +5,8 @@ description: |
   Trigger when: (1) User provides a Xiaohongshu link, short link, or share text and asks to download images/videos
   (2) User says "download xhs", "save xhs images", "fetch xiaohongshu", "xhs download"
   (3) User pastes a URL containing xiaohongshu.com or xhslink.com
+metadata:
+  version: "0.1"
 ---
 
 # Xiaohongshu Image/Video Downloader

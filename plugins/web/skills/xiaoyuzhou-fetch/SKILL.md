@@ -8,6 +8,8 @@ description: |
   (3) User pastes a URL containing xiaoyuzhoufm.com/podcast/ or xiaoyuzhoufm.com/episode/
   Output: Obsidian-flavored Markdown with frontmatter, all channel/episode fields, host info, episode list, and media URLs.
 allowed-tools: Bash Write
+metadata:
+  version: "0.1"
 ---
 
 # 小宇宙 (Xiaoyuzhou FM) Fetcher

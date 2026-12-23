@@ -1,6 +1,8 @@
 ---
 name: sglang-omni-coding-style
 description: Apply the SGLang Omni coding style when writing, refactoring, or reviewing Python in SGLang Omni, or when the user explicitly requests this style in another repository.
+metadata:
+  version: "0.1"
 ---
 
 # SGLang Omni coding style

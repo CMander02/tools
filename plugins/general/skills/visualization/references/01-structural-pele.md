@@ -84,7 +84,7 @@ Standard GitHub Mermaid does not parse these 6 headers. Whenever you use one, la
 
 ## Palette & Dark/Light Theme Rules
 
-1. **Restrained surface fills**: Omit hardcoded saturated fills (`fill:#ff0000`, `fill:#00ff00`) inside Mermaid source. Let standard nodes inherit surface and border tokens, reserving `--pele-critical` strictly for blocked states, critical paths, or failure branches.
+1. **Default colors**: Keep edge strokes, arrowheads, and edge labels neutral. Use one subtle theme tint for ordinary node fills. Mark distinct statuses on the relevant nodes with a subtle tint of the corresponding semantic token, such as `--pele-critical` for failure or a blocker. Keep text on the normal foreground and retain status labels. Use edge color when the user requests it or when the diagram relies on edge color to convey data. Apply theme-aware colors in wrapper CSS.
 2. **Solid `--pele-bg` binding (critical rule)**: `pele` omits an outer background rectangle on `<svg>` (keeping the canvas naturally transparent), yet internally uses `--pele-bg` (`--_bg`) as the high-contrast foreground fill for `gitGraph` branch badge text, `timeline` period headers, hollow merge-commit centers, and edge-label masks. Bind `--pele-bg` to a solid surface variable (`var(--background)` in host containers, `#ffffff` in light standalone HTML, `#0f172a` in dark standalone HTML). Never set `--pele-bg: transparent`.
 3. **Complete CSS token mapping**: Include the `.pele` variable bridge in every HTML wrapper:
 
@@ -94,7 +94,7 @@ Standard GitHub Mermaid does not parse these 6 headers. Whenever you use one, la
   --pele-fg: var(--foreground);
   --pele-muted: var(--muted-foreground);
   --pele-line: var(--foreground);
-  --pele-surface: var(--card);
+  --pele-surface: color-mix(in srgb, var(--blue, var(--primary)) 14%, var(--card));
   --pele-surface-alt: var(--content);
   --pele-border: var(--card-border);
   --pele-accent: var(--primary);
@@ -105,6 +105,14 @@ Standard GitHub Mermaid does not parse these 6 headers. Whenever you use one, la
   --pele-series-4: var(--chart-4);
   --pele-series-5: var(--chart-5);
   --pele-series-6: var(--chart-6);
+}
+```
+
+For a flowchart, label a failure node in the Mermaid source (for example, `class F failure`) and apply the semantic tint to its rendered shape. For a rectangular node:
+
+```css
+.pele .pele-node.failure > rect {
+  fill: color-mix(in srgb, var(--pele-critical) 16%, var(--card));
 }
 ```
 
@@ -124,4 +132,4 @@ Place a default-expanded `<details open>` panel directly beneath every rendered 
 </details>
 ```
 
-When an inline widget combines a header bar, `<svg>`, and expanded `<details open>` block, cap `<svg>` height (`style="max-height:260px;width:auto"`) if the diagram remains legible so the total height stays `<= 450px`; if a tall hierarchy requires more vertical room, deliver the HTML file as a standalone side-pane artifact.
+If the host imposes an inline height limit, choose a layout that fits within it at a legible size, or deliver standalone HTML. In Codex, use the fragment's natural height.

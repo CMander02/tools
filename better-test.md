@@ -1,7 +1,8 @@
 ---
 name: better-test
 description: 编写、补充或评审单元测试、集成测试和回归测试时，判断用例是否值得长期保留，选择能发现实际错误且经得起重构的输入和断言。
-version: "0.1"
+metadata:
+  version: "0.1"
 ---
 
 # 写能长期复用的测试

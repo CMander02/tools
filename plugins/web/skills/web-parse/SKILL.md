@@ -1,6 +1,8 @@
 ---
 name: web-parse
 description: 使用 defuddle CLI 解析网页/推文/文章内容，提取正文、标题、作者等元数据，输出 Markdown 或 JSON。也支持获取网站的 llms.txt 以理解网站整体定位。使用场景：(1) 用户提供 URL 要求获取内容 (2) 用户要求抓取推文/文章 (3) WebFetch 失败时作为 fallback (4) 用户要求了解某网站的 LLM 友好描述
+metadata:
+  version: "0.1"
 ---
 
 # Web Parse Skill

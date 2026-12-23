@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "general",
-  "version": "0.2.0",
-  "description": "General-purpose skills for rigorous writing and deterministic data/architecture visualization."
+  "version": "0.4.0",
+  "description": "Skills for clear writing, data and architecture visualization, Python coding style, and test design and maintenance."
 }
