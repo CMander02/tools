@@ -6,11 +6,15 @@
 
 | 插件 | Skills |
 | --- | --- |
-| [general](plugins/general) | `plain-rigorous-writing`（说人话）、`visualization`（数据与架构可视化）、[`sglang-omni-coding-style`](plugins/general/skills/sglang-omni-coding-style/SKILL.md)（Python 编码规范） |
+| [general](plugins/general) | `plain-rigorous-writing`（说人话）、`visualization`（数据与架构可视化）、[`sglang-omni-coding-style`](plugins/general/skills/sglang-omni-coding-style/SKILL.md)（Python 编码规范）、[`test-budget`](plugins/general/skills/test-budget/SKILL.md)（选择测试范围、维护测试套件）、[`better-test`](plugins/general/skills/better-test/SKILL.md)（设计与评审回归测试） |
 | [ai-tools](plugins/ai-tools) | `codex`、`gemini-cli`、`roundtable` |
 | [web](plugins/web) | `omni-fetch`、`web-parse`、`xhs-fetch`、`xiaoyuzhou-fetch`、`zhihu-fetch` |
 
 `general` 收录跨项目、跨领域使用的技能，例如日常表达润色与图表可视化。
+
+`test-budget` 帮你决定本次跑哪些检查。清理旧用例、缩短测试耗时或排查偶发失败时，再查阅[测试维护规则](plugins/general/skills/test-budget/references/maintenance.md)。
+
+`better-test` 用于编写和评审测试。单独使用时，可将 [better-test.md](better-test.md) 保存为 `better-test/SKILL.md`。此文件和插件中的版本内容相同，选择一种安装方式即可。
 
 ## 安装
 
