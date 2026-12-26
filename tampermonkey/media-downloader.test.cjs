@@ -442,6 +442,21 @@ test('migration preserves custom paths, manual folders, WebDAV and explicit new 
   }
 });
 
+test('X migrates only the old WebDAV default and respects a later choice to group by post', () => {
+  const legacy = '%platform%/%postid%';
+  const stored = { remoteFolder: legacy, browserFolderVersion: 1 };
+  const api = load('twitter.com', 'browser', siteStorage(stored));
+  assert.equal(api.options().remoteFolder, '%platform%');
+  assert.equal(load('www.pixiv.net', 'browser', siteStorage(stored)).options().remoteFolder, legacy);
+  for (const folder of ['', 'Archive/%postid%', '%platform%/%handle%']) {
+    stored.remoteFolder = folder;
+    assert.equal(api.options().remoteFolder, folder);
+  }
+  stored.remoteFolder = legacy;
+  stored.remoteFolderVersion = 1;
+  assert.equal(api.options().remoteFolder, legacy);
+});
+
 test('Chrome/X remains a relative nested path in browser mode', async () => {
   const api = load();
   const config = settings(api);
@@ -907,21 +922,28 @@ function metadataDom(t) {
 }
 
 async function uploadFixture(dom, bytes, { host = 'www.xiaohongshu.com', platform = 'xhs', mode = 'auto',
-  mirror = false, conflict = false, video = false, novel = false } = {}) {
+  mirror = false, conflict = false, video = false, novel = false, xSettings } = {}) {
   const uploaded = [];
+  const folders = [];
+  const paths = [];
   let staged;
   const storage = { 'webdav-device-v1': 'TestPC', 'webdav-settings-v1': { endpoint: 'https://media.invalid/dav/' } };
+  if (xSettings) storage['settings-v1'] = xSettings;
   const api = load(host, 'browser', {
     DOMParser: dom.DOMParser, XMLSerializer: dom.XMLSerializer,
     GM_getValue: (key, fallback) => storage[key] ?? fallback,
     GM_xmlhttpRequest(req) {
       if (req.method === 'GET') return req.onload({ status: 200, response: new Blob([bytes]) });
+      if (req.method === 'MKCOL') folders.push(new URL(req.url).pathname);
       if (req.method === 'PUT') staged = req.data;
       if (req.method === 'MOVE' && conflict) {
         conflict = false;
         return req.onload({ status: 412 });
       }
-      if (req.method === 'MOVE') uploaded.push(staged);
+      if (req.method === 'MOVE') {
+        uploaded.push(staged);
+        paths.push(new URL(req.headers.Destination).pathname);
+      }
       req.onload({ status: 201 });
     },
   });
@@ -941,8 +963,36 @@ async function uploadFixture(dom, bytes, { host = 'www.xiaohongshu.com', platfor
     config.remote = api.configuredWebdav();
     await api.saveMedia({ post, item, layer: 0, position: 0 }, post, config, null, new Set());
   }
-  return { uploaded, local: api.downloads.map(file => file.url) };
+  return { uploaded, local: api.downloads.map(file => file.url), folders, paths };
 }
+
+test('X saves photos directly under X with embedded metadata and keeps video JSON alongside the MP4', async t => {
+  const dom = metadataDom(t);
+  if (!dom) return;
+  const xSettings = { remoteFolder: '%platform%/%postid%' };
+  for (const mirror of [false, true]) {
+    const options = { host: 'x.com', platform: 'x', mirror, xSettings };
+    const photo = await uploadFixture(dom, samplePng, options);
+    assert.deepEqual(photo.folders, ['/dav/X/']);
+    assert.deepEqual(photo.paths, ['/dav/X/TestPC_123.png']);
+    assert.deepEqual(photo.local, mirror ? photo.uploaded : []);
+    assert.match(await photo.uploaded[0].text(), /source_post_id[^>]*>123</);
+    const video = await uploadFixture(dom, Buffer.from('video'), { ...options, video: true });
+    assert.deepEqual(video.paths, ['/dav/X/TestPC_123.mp4', '/dav/X/TestPC_123.mp4.json']);
+    assert.equal(JSON.parse(await video.uploaded[1].text()).media_type, 'video');
+  }
+});
+
+test('X does not add a WebDAV receipt when photo fields are customized or disabled', async t => {
+  const dom = metadataDom(t);
+  if (!dom) return;
+  const options = { host: 'x.com', platform: 'x', xSettings: { metadata: { creator: '%author%' } } };
+  for (const mode of ['auto', 'off', 'both', 'json']) {
+    const { paths } = await uploadFixture(dom, samplePng, { ...options, mode });
+    const photo = '/dav/X/TestPC_123.png';
+    assert.deepEqual(paths, ['auto', 'off'].includes(mode) ? [photo] : [photo, photo + '.json']);
+  }
+});
 
 test('all six sites embed device and filename once for WebDAV images, including mirrored downloads', async t => {
   const dom = metadataDom(t);

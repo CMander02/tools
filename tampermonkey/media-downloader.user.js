@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         聚合媒体下载
 // @namespace    https://github.com/CMander02/tools
-// @version      1.7.2
+// @version      1.7.3
 // @description  下载 X、B 站动态、小红书、微博、Pixiv 和 Discord 的媒体。支持分站目录、设备命名、图片元数据和 WebDAV 后台上传。
 //
 // @homepageURL  https://github.com/CMander02/tools/tree/main/tampermonkey
@@ -184,6 +184,9 @@
       const legacy = root === 'Chrome' && [defaults.folder, siteNames[site], '%platform%'].includes(rest[0]);
       if (legacy) settings.folder = [defaults.folder, ...rest.slice(1)].join('/');
       if ((site === 'x' && !settings.folder) || settings.folder === '%platform%') settings.folder = defaults.folder;
+    }
+    if (site === 'x' && !settings.remoteFolderVersion && settings.remoteFolder === '%platform%/%postid%') {
+      settings.remoteFolder = defaults.remoteFolder;
     }
     if (!settings.filenameTemplateVersion && settings.filename === oldFilenameTemplates[site]) {
       settings.filename = defaults.filename;
@@ -1382,13 +1385,14 @@
         embeddedName = name;
         return renamed;
       } catch {
-        return payload; // Keep the original and record the actual name in JSON.
+        return payload;
       }
     }
     const file = remote && embeddedName && embeddedName === values.filename ? namedPhoto : payload;
     const saved = await saveFile(file, path, settings, handle);
     const filename = filenameOf(saved.path);
-    const needsReceipt = remote && (embeddedName !== filename || embedded?.device_name !== settings.remote.device);
+    const xPhoto = site === 'x' && values.type === 'photo';
+    const needsReceipt = remote && !xPhoto && (embeddedName !== filename || embedded?.device_name !== settings.remote.device);
     if (sidecar || needsReceipt) {
       const metadata = sidecar ? renderMetadata({ ...values, filename }, settings) : {};
       if (frames) metadata.frames = frames;
@@ -1397,6 +1401,9 @@
       } catch (error) {
         return { ...saved, warning: filename + ' 的 JSON 元数据保存失败（' + error.message + '）' };
       }
+    }
+    if (remote && xPhoto && !sidecar && embeddedName === values.filename && embeddedName !== filename) {
+      return { ...saved, warning: filename + ' 已上传，但图片内的文件名未能更新' };
     }
     return saved;
   }
@@ -2066,7 +2073,9 @@
       ['both', '图片写入 XMP，同时保存图片 JSON'],
       ['json', '仅保存图片 JSON'], ['off', '关闭图片元数据'],
     ]);
-    photos.append(element('small', '图片写入 XMP 时会附上已设置的设备名。自动模式下，文件名和设备名已写入图片时，WebDAV 不再另存 JSON。'));
+    photos.append(element('small', site === 'x'
+      ? '自动模式下，图片写入 XMP 后直接保存。WebDAV 不额外生成图片信息文件。'
+      : '图片写入 XMP 时会附上已设置的设备名。自动模式下，文件名和设备名已写入图片时，WebDAV 不再另存 JSON。'));
     if (site === 'pixiv') {
       const animation = mediaGroup('动图', 'gif', '下载 Pixiv 动图', ['ZIP', 'JSON']);
       animation.append(element('small', '下载 Pixiv 提供的帧文件 ZIP 和记录每帧时长的 JSON。'));
@@ -2180,6 +2189,7 @@
 
     function saveSettings({ device, backgroundUpload, ...values }) {
       if (Object.hasOwn(values, 'folder')) values.browserFolderVersion = 1;
+      if (site === 'x' && Object.hasOwn(values, 'remoteFolder')) values.remoteFolderVersion = 1;
       if (oldFilenameTemplates[site] && Object.hasOwn(values, 'filename')) values.filenameTemplateVersion = 1;
       GM_setValue(SETTINGS, { ...GM_getValue(SETTINGS, {}), ...values });
       if (device !== settings.device) GM_setValue(REMOTE_DEVICE, device);
