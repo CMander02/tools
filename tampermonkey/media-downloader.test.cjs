@@ -442,19 +442,10 @@ test('migration preserves custom paths, manual folders, WebDAV and explicit new 
   }
 });
 
-test('X migrates only the old WebDAV default and respects a later choice to group by post', () => {
-  const legacy = '%platform%/%postid%';
-  const stored = { remoteFolder: legacy, browserFolderVersion: 1 };
+test('X respects the configured WebDAV folder even when it groups uploads by post', () => {
+  const stored = { destination: 'remote', remoteFolder: '%platform%/%postid%', filename: 'example.%ext%' };
   const api = load('twitter.com', 'browser', siteStorage(stored));
-  assert.equal(api.options().remoteFolder, '%platform%');
-  assert.equal(load('www.pixiv.net', 'browser', siteStorage(stored)).options().remoteFolder, legacy);
-  for (const folder of ['', 'Archive/%postid%', '%platform%/%handle%']) {
-    stored.remoteFolder = folder;
-    assert.equal(api.options().remoteFolder, folder);
-  }
-  stored.remoteFolder = legacy;
-  stored.remoteFolderVersion = 1;
-  assert.equal(api.options().remoteFolder, legacy);
+  assert.equal(api.filePath({ ...values, platform: 'X', postid: '123' }, api.options()), 'X/123/example.jpg');
 });
 
 test('Chrome/X remains a relative nested path in browser mode', async () => {
@@ -969,9 +960,8 @@ async function uploadFixture(dom, bytes, { host = 'www.xiaohongshu.com', platfor
 test('X saves photos directly under X with embedded metadata and keeps video JSON alongside the MP4', async t => {
   const dom = metadataDom(t);
   if (!dom) return;
-  const xSettings = { remoteFolder: '%platform%/%postid%' };
   for (const mirror of [false, true]) {
-    const options = { host: 'x.com', platform: 'x', mirror, xSettings };
+    const options = { host: 'x.com', platform: 'x', mirror };
     const photo = await uploadFixture(dom, samplePng, options);
     assert.deepEqual(photo.folders, ['/dav/X/']);
     assert.deepEqual(photo.paths, ['/dav/X/TestPC_123.png']);

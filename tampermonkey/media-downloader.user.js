@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         聚合媒体下载
 // @namespace    https://github.com/CMander02/tools
-// @version      1.7.3
+// @version      1.7.4
 // @description  下载 X、B 站动态、小红书、微博、Pixiv 和 Discord 的媒体。支持分站目录、设备命名、图片元数据和 WebDAV 后台上传。
 //
 // @homepageURL  https://github.com/CMander02/tools/tree/main/tampermonkey
@@ -184,9 +184,6 @@
       const legacy = root === 'Chrome' && [defaults.folder, siteNames[site], '%platform%'].includes(rest[0]);
       if (legacy) settings.folder = [defaults.folder, ...rest.slice(1)].join('/');
       if ((site === 'x' && !settings.folder) || settings.folder === '%platform%') settings.folder = defaults.folder;
-    }
-    if (site === 'x' && !settings.remoteFolderVersion && settings.remoteFolder === '%platform%/%postid%') {
-      settings.remoteFolder = defaults.remoteFolder;
     }
     if (!settings.filenameTemplateVersion && settings.filename === oldFilenameTemplates[site]) {
       settings.filename = defaults.filename;
@@ -2189,7 +2186,6 @@
 
     function saveSettings({ device, backgroundUpload, ...values }) {
       if (Object.hasOwn(values, 'folder')) values.browserFolderVersion = 1;
-      if (site === 'x' && Object.hasOwn(values, 'remoteFolder')) values.remoteFolderVersion = 1;
       if (oldFilenameTemplates[site] && Object.hasOwn(values, 'filename')) values.filenameTemplateVersion = 1;
       GM_setValue(SETTINGS, { ...GM_getValue(SETTINGS, {}), ...values });
       if (device !== settings.device) GM_setValue(REMOTE_DEVICE, device);
