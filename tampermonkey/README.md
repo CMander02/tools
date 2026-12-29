@@ -8,6 +8,7 @@
 | --- | --- | --- | --- |
 | 聚合媒体下载 | [media-downloader.user.js](media-downloader.user.js) | X、B 站动态、小红书笔记、微博、Pixiv、Discord Web | 下载原尺寸图片、视频、动图、实况照片和 Pixiv 小说，支持分站子目录、命名模板、图片 XMP 元数据写入与分享链接清理 |
 | NotebookLM 思维导图工具 | [notebook-mindmap.user.js](notebook-mindmap.user.js) | Gemini Notebook（NotebookLM） | 一键展开与收起，预览、复制和下载 Markdown，下载导图图片 |
+| Pixiv 小说阅读布局 | [pixiv-novel-layout.user.js](pixiv-novel-layout.user.js) | Pixiv 桌面版小说阅读页 | 正文居中。空间足够时侧栏靠窗口右边，窗口变窄或页面放大时侧栏移到正文下方。 |
 
 ## 目录约定
 
