@@ -113,8 +113,14 @@ class InstallerTests(unittest.TestCase):
         entry = next(entrypoints())[1]
         source = self.repo / "plugins/web/tools/zhihu-fetch"
         (source / "cookies.json").write_text("private")
+        self.run_entry(entry, "--mode", "copy", "web", status=2, fail="marketplace")
+        self.assertFalse(self.plugins.exists())
+        (source / "cookies.json").unlink()
         (source / "zhihu_profile").mkdir()
-        self.run_entry(entry, "--mode", "copy", "web")
+        self.run_entry(entry, "--mode", "copy", "web", status=2, fail="marketplace")
+        self.assertFalse(self.plugins.exists())
+        (source / "cookies.json").write_text("private")
+        self.run_entry(entry, "--target", "antigravity", "--mode", "copy", "web")
         copy = self.plugins / "web"
         self.assertFalse(copy.samefile(self.repo / "plugins/web"))
         for private in ("cookies.json", "zhihu_profile"):
@@ -122,8 +128,10 @@ class InstallerTests(unittest.TestCase):
         self.run_entry(entry, "--mode", "unlink", "web", status=2)
         self.run_entry(entry, "web", status=2)
         (copy / "local.txt").write_text("custom")
-        self.run_entry(entry, "--mode", "copy", "web")
+        self.run_entry(entry, "--target", "antigravity", "--mode", "copy", "web")
         self.assertEqual(next(self.agy.glob("web-backup-*/web/local.txt")).read_text(), "custom")
+        self.assertEqual((source / "cookies.json").read_text(), "private")
+        self.assertTrue((source / "zhihu_profile").is_dir())
 
 
 if __name__ == "__main__":

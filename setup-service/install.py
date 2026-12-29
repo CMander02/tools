@@ -129,6 +129,12 @@ def main() -> int:
             parser.error("Codex CLI was not found on PATH")
         CODEX.mkdir(parents=True, exist_ok=True)
         if args.mode == "copy":
+            # Codex copies the entire local plugin, including Git-ignored browser data.
+            if "web" in plugins:
+                zhihu = ROOT / "plugins/web/tools/zhihu-fetch"
+                for private in ("zhihu_profile", "cookies.json"):
+                    if os.path.lexists(zhihu / private):
+                        parser.error(f"Codex would copy {zhihu / private}. Use link mode or a clean checkout.")
             subprocess.run([codex, "plugin", "marketplace", "add", str(ROOT)], check=True)
             for name in plugins:
                 subprocess.run([codex, "plugin", "add", f"{name}@{MARKET}"], check=True)

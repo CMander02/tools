@@ -75,7 +75,8 @@ git pull --ff-only
 - **名称和描述**。同一插件内新增、改名和移除技能无需重建链接。常驻 Codex 进程可能沿用旧清单，即使另开会话也一样。清单未更新时重启对应客户端。自建 App Server 客户端可向当前服务发 `skills/list` 并设 `forceReload: true`。新插件需单独接入。
 - **依赖**。拉取不会安装新依赖、刷新登录或重启常驻 MCP。依赖变化时在对应目录重新安装。操作方法见[运行依赖](#运行依赖)。
 - **解除链接**。在原检出中运行 `python3 setup-service/install.py --mode unlink general ai-tools web`。只解除指向本检出的对应链接。迁移目录时先解除，再从新位置安装。
-- **保留副本的场景**。`--mode copy` 沿用 Codex 市场安装和 Antigravity 复制方式。更新后需要重新执行安装命令。Antigravity 原副本会移到配置目录中的备份目录。切换方式前先解除原链接或移走旧副本。
+- **保留副本的场景**。`--mode copy` 沿用 Codex 市场安装和 Antigravity 复制方式。更新后需要重新执行安装命令。切换方式前先解除原链接或移走旧副本。
+- **复制范围**。Codex 的本地市场会复制整个插件，包括 Git 忽略的文件。建议从干净检出安装副本。若检测到知乎登录目录或 Cookie 导出文件，安装脚本会在调用 Codex 复制 `web` 前停止。Antigravity 复制时会排除这些文件，并把原副本移到配置目录中备份。
 
 ## Tampermonkey 脚本
 
