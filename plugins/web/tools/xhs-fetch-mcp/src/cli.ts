@@ -7,27 +7,10 @@
  *   npx xhs-fetch <url-or-share-text> [--output <dir>]
  */
 
-import { extractImages } from './xhs-extract.js';
-import { getRandomUserAgent } from './user-agent.js';
-import { writeFile, mkdir } from 'fs/promises';
-import { join } from 'path';
-
-const HEADERS = {
-  'User-Agent': getRandomUserAgent(),
-  Referer: 'https://www.xiaohongshu.com/',
-};
-
-function sanitizeFilename(name: string): string {
-  return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 80).trim() || 'xhs_download';
-}
-
-async function downloadFile(url: string, outPath: string): Promise<number> {
-  const resp = await fetch(url, { headers: HEADERS });
-  if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${url}`);
-  const buf = Buffer.from(await resp.arrayBuffer());
-  await writeFile(outPath, buf);
-  return buf.length;
-}
+import { extractImages, xhsHeaders, xhsMedia } from './xhs-extract.js';
+import { downloadFile, sanitize } from './download.js';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 
 function parseArgs(argv: string[]): { content: string; outputDir: string } {
   const args = argv.slice(2);
@@ -65,49 +48,30 @@ async function main() {
 
   console.log('Extracting post data...');
   const result = await extractImages(content);
-  const folderName = sanitizeFilename(result.title);
-  const downloadDir = join(outputDir, folderName);
-  await mkdir(downloadDir, { recursive: true });
+  const assets = xhsMedia(result);
+  if (!assets.length) throw new Error('Video post detected but no downloadable stream found.');
 
+  const downloadDir = join(outputDir, sanitize(result.title, 'xhs_download'));
+  await mkdir(downloadDir, { recursive: true });
   console.log(`Title: ${result.title}`);
   console.log(`Output: ${downloadDir}`);
 
-  if (result.isVideo) {
-    if (!result.video) {
-      console.error('Video post detected but no downloadable stream found.');
-      process.exit(1);
-    }
-    const v = result.video;
+  const v = result.video;
+  if (v) {
     console.log(`Video: ${v.width}x${v.height}, ${v.duration}s, ${v.codec.toUpperCase()} ${v.quality}`);
-
-    const filename = `video.${v.format}`;
-    const outPath = join(downloadDir, filename);
-    console.log(`Downloading video...`);
-    const size = await downloadFile(v.url, outPath);
-    console.log(`  ${filename} (${(size / 1024 / 1024).toFixed(2)} MB)`);
   } else {
-    console.log(`Found ${result.images.length} image(s)`);
-    for (let i = 0; i < result.images.length; i++) {
-      const url = result.images[i];
-      // Detect extension from response
-      const resp = await fetch(url, { headers: HEADERS });
-      if (!resp.ok) {
-        console.error(`  Failed to download image ${i + 1}: HTTP ${resp.status}`);
-        continue;
-      }
-      const contentType = resp.headers.get('content-type') || '';
-      let ext = '.jpg';
-      if (contentType.includes('png')) ext = '.png';
-      else if (contentType.includes('webp')) ext = '.webp';
-
-      const buf = Buffer.from(await resp.arrayBuffer());
-      const filename = `image_${i + 1}${ext}`;
-      await writeFile(join(downloadDir, filename), buf);
-      console.log(`  ${filename} (${(buf.length / 1024).toFixed(1)} KB)`);
+    console.log(`Found ${assets.length} image(s)`);
+  }
+  for (const asset of assets) {
+    try {
+      const { path, size } = await downloadFile(asset, downloadDir, xhsHeaders());
+      console.log(`  ${path} (${(size / 1024).toFixed(1)} KB)`);
+    } catch (error) {
+      console.error(`  Failed to download ${asset.filename}: ${error}`);
+      process.exitCode = 1;
     }
   }
-
-  console.log('Done!');
+  if (!process.exitCode) console.log('Done!');
 }
 
 main().catch((err) => {

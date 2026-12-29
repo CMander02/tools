@@ -1,24 +1,23 @@
 ---
 name: omni-fetch
-description: Export 微信公众号 (mp.weixin.qq.com), B站视频 (bilibili.com or BV), 小红书正文, 小宇宙音频 or mixed links (万能抓取).
+description: Export 微信公众号 (mp.weixin.qq.com), B站视频 (bilibili.com or BV), 小红书正文或图文, 小宇宙音频 or mixed links (万能抓取).
 allowed-tools: Bash Write
 metadata:
-  version: "0.2"
+  version: "0.3"
   release-status: internal
 ---
 
 # Omni Fetch
 
-Use this entry point for WeChat articles, Bilibili videos, Xiaohongshu text, Xiaoyuzhou audio, or a mix of supported platforms. Run one URL at a time. For a single Xiaohongshu media download, Xiaoyuzhou show notes, or a Zhihu column with comments, prefer the matching specialist. Do not run both tools for the same result.
+Use this entry point for WeChat articles, Bilibili videos, Xiaohongshu text, Xiaoyuzhou audio, or a mix of supported platforms. Run one URL at a time. For Xiaohongshu media alone, use [xhs-fetch](../xhs-fetch/SKILL.md). Use [xiaoyuzhou-fetch](../xiaoyuzhou-fetch/SKILL.md) for podcast notes or [zhihu-fetch](../zhihu-fetch/SKILL.md) for columns with comments. Run one tool per result.
 
 For a bare public link, inspect the content first. Save files or download media only on request. Check that the title and body describe the requested item before reporting success. A challenge page or an empty body is not a successful extraction.
 
 ## Tool location
 
 ```
-<WEB_TOOLS>/omni-fetch/
-├── fetch.ts        # Fetcher for all supported platforms
-└── package.json    # Dependencies (tsx and typescript, with optional playwright)
+<WEB_TOOLS>/omni-fetch/fetch.ts
+<WEB_TOOLS>/xhs-fetch-mcp/src/    # Shared TypeScript source. No MCP installation needed.
 ```
 
 Resolve `<WEB_TOOLS>` from the **real** skill directory before going up two levels. Use the path of the folder containing this `SKILL.md` as `<SKILL_DIR>`. A Codex link can have a different parent from the checkout.
@@ -88,9 +87,8 @@ npx tsx fetch.ts "https://zhuanlan.zhihu.com/p/xxx" --mode headless
 
 ### Xiaohongshu
 
-- Supports image and video posts at `/explore/` and `/discovery/item/`.
-- Use a fresh share link and preserve its query parameters.
-- Check the retrieved files before describing their format or quality.
+- Pass the full share URL, short link or quoted share text as one argument. Preserve the path and encoded query parameters.
+- To save both notes and media, combine `--out`, `--media` and `--media-dir` in a single run. Check the files and report partial failures. Exported notes can contain the original share URL. Keep its token out of public reports.
 
 ### Zhihu columns
 
@@ -114,8 +112,8 @@ npx tsx fetch.ts "https://mp.weixin.qq.com/s/Xvoh9hGnqe7rJ_ns5tRwBQ" --out ~/Not
 # Fetch Bilibili metadata and download 480p video
 npx tsx fetch.ts "https://www.bilibili.com/video/BV1GJ411x7h7" --media --quality 480p
 
-# Download a Xiaohongshu video
-npx tsx fetch.ts "https://www.xiaohongshu.com/discovery/item/xxx?xsec_token=xxx" --media
+# Save one Xiaohongshu note and its media together
+npx tsx fetch.ts "<share text>" --out "<absolute-note-path>" --media --media-dir "<absolute-media-dir>"
 
 # Download audio from a Xiaoyuzhou FM episode
 npx tsx fetch.ts "https://www.xiaoyuzhoufm.com/episode/xxx" --media --out ep.md

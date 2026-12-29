@@ -21,12 +21,13 @@
  *   --mode <gui|headless>  知乎 Playwright 模式（默认 gui）
  */
 
-import { writeFileSync, mkdirSync, existsSync, statSync, unlinkSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { writeFileSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
 import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { fetchXhsPost, xhsHeaders, xhsMedia } from '../xhs-fetch-mcp/src/xhs-extract.js';
+import { downloadFile, sanitize, type MediaAsset } from '../xhs-fetch-mcp/src/download.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -94,17 +95,6 @@ async function httpGet(url: string, headers: Record<string, string> = {}): Promi
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${url}`);
   return res.text();
-}
-
-async function httpGetBuffer(url: string, headers: Record<string, string> = {}): Promise<{ buf: Buffer; contentType: string }> {
-  const res = await fetch(url, {
-    headers: { 'User-Agent': randomUA(), ...headers },
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}: ${url}`);
-  return {
-    buf: Buffer.from(await res.arrayBuffer()),
-    contentType: res.headers.get('content-type') ?? '',
-  };
 }
 
 function stripTags(html: string): string {
@@ -190,24 +180,9 @@ function fmtSize(bytes: number): string {
   return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${(bytes / 1024).toFixed(1)} KB`;
 }
 
-function sanitize(name: string): string {
-  return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().slice(0, 80) || 'download';
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // 通用 FetchResult 结构
 // ═══════════════════════════════════════════════════════════════════════════════
-
-interface MediaAsset {
-  url: string;
-  type: 'image' | 'video' | 'audio';
-  filename: string;      // suggested filename
-  quality?: string;      // e.g. "1080P", "h264"
-  width?: number;
-  height?: number;
-  size?: number;
-  backupUrls?: string[];
-}
 
 interface FetchResult {
   platform: Platform;
@@ -552,165 +527,20 @@ async function fetchBilibili(url: string, qualityLabel?: string): Promise<FetchR
 // ④ 小红书
 // ═══════════════════════════════════════════════════════════════════════════════
 
-function xhsRandomUA(): string {
-  const major = 120 + Math.floor(Math.random() * 16);
-  const build = Math.floor(Math.random() * 9999);
-  const safari = 537 + Math.floor(Math.random() * 68);
-  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/${safari}.36 (KHTML, like Gecko) Chrome/${major}.0.${build}.0 Safari/${safari}.36`;
-}
-
-async function resolveXhsUrl(input: string): Promise<string> {
-  if (!/xhslink\.com/.test(input)) return input;
-  const m = input.match(/(https?:\/\/xhslink\.com\/[a-zA-Z0-9/]+)/);
-  if (!m) throw new Error('无法提取 xhslink 短链');
-  const res = await fetch(m[1], {
-    redirect: 'follow',
-    headers: { 'User-Agent': xhsRandomUA(), Referer: 'https://www.xiaohongshu.com/' },
-  });
-  return res.url;
-}
-
-function extractPostId(url: string): { postId: string; xsecToken: string; canonicalUrl: string } | null {
-  // 支持 /explore/, /discovery/item/, /item/, /user/profile/ 路径
-  const m = url.match(/\/(?:explore|discovery\/item|item|user\/profile)\/([a-zA-Z0-9]+)/);
-  const u = (() => { try { return new URL(url); } catch { return null; } })();
-  if (!m || !u) return null;
-  const postId = m[1];
-  const xsecToken = u.searchParams.get('xsec_token') ?? '';
-  if (!xsecToken) return null;
-  // 保留原始路径结构（discovery/item 不转换成 explore，避免 -510001）
-  const canonicalUrl = `${u.origin}${u.pathname}?xsec_token=${xsecToken}`;
-  return { postId, xsecToken, canonicalUrl };
-}
-
-interface XhsNote {
-  type?: string;
-  title?: string;
-  desc?: string;
-  videoList?: unknown[];
-  video?: {
-    image?: { firstFrameUrl?: string };
-    media?: { stream?: Record<string, {
-      masterUrl: string; qualityType?: string; width?: number; height?: number;
-      size?: number; backupUrls?: string[];
-    }[]> };
-  };
-  imageList?: { urlDefault?: string; url?: string }[];
-  tagList?: { name?: string; id?: string }[];
-  interactInfo?: { likedCount?: string | number; collectCount?: string | number; commentCount?: string | number };
-}
-
-// 递归在整个 state 对象里找 noteId 匹配的 note（处理 noteDetailMap key 为 "undefined" 的情况）
-function findNoteDict(value: unknown, postId: string): XhsNote | null {
-  if (!value || typeof value !== 'object') return null;
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const found = findNoteDict(item, postId);
-      if (found) return found;
-    }
-    return null;
-  }
-  const obj = value as Record<string, unknown>;
-  const id = obj.noteId ?? obj.id ?? obj.note_id;
-  if (id === postId && ('type' in obj || 'video' in obj || 'imageList' in obj)) return obj;
-  for (const child of Object.values(obj)) {
-    const found = findNoteDict(child, postId);
-    if (found) return found;
-  }
-  return null;
-}
-
-function xhsTransformOriginal(urlStr: string): string {
-  try {
-    const u = new URL(urlStr);
-    if (u.hostname.includes('xhscdn.com')) {
-      const segs = u.pathname.split('/').filter(Boolean).slice(2);
-      const last = segs.pop() ?? '';
-      return `https://ci.xiaohongshu.com/${[...segs, last.split('!')[0]].join('/')}`;
-    }
-    if (u.hostname === 'ci.xiaohongshu.com') return `${u.origin}${u.pathname}`;
-  } catch { /* ignore */ }
-  return urlStr;
-}
-
-async function fetchXhs(url: string): Promise<FetchResult> {
-  const resolvedUrl = await resolveXhsUrl(url);
-  const info = extractPostId(resolvedUrl);
-  if (!info) throw new Error('无法解析小红书链接（需要包含 xsec_token）');
-
-  const pageHtml = await httpGet(info.canonicalUrl, {
-    Referer: 'https://www.xiaohongshu.com/',
-    Cookie: 'webId=anonymous',
-  });
-
-  const stateM = pageHtml.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?})(?:<\/script>|;)/);
-  if (!stateM) throw new Error('__INITIAL_STATE__ not found');
-  const state = JSON.parse(stateM[1].replace(/:undefined/g, ':null'));
-
-  // 先尝试直接 key 查找，再回退到递归搜索（处理 key 为 "undefined" 的情况）
-  const ndm = state?.note?.noteDetailMap ?? {};
-  const wrapper = ndm[info.postId];
-  let note: XhsNote | null =
-    (wrapper?.note ?? wrapper?.noteInfo ?? (wrapper && typeof wrapper === 'object' && 'type' in wrapper ? wrapper : null)) ?? null;
-  if (!note) note = findNoteDict(state, info.postId);
-  if (!note) throw new Error('Note data not found');
-
-  const isVideo = note.type === 'video' || (note.videoList?.length ?? 0) > 0;
-  const title = note.title ?? note.desc ?? '';
-
-  const media: MediaAsset[] = [];
-
-  if (isVideo) {
-    const stream = note.video?.media?.stream;
-    let videoAsset: MediaAsset | null = null;
-    for (const codec of ['h265', 'h264', 'av1', 'h266']) {
-      const streams = stream?.[codec];
-      if (!Array.isArray(streams) || streams.length === 0) continue;
-      const s = streams[0];
-      videoAsset = {
-        url: s.masterUrl, type: 'video',
-        filename: `${sanitize(title)}.mp4`,
-        quality: s.qualityType ?? codec,
-        width: s.width, height: s.height,
-        size: s.size ?? 0,
-        backupUrls: s.backupUrls ?? [],
-      };
-      break;
-    }
-    if (videoAsset) media.push(videoAsset);
-  } else {
-    (note.imageList ?? []).forEach((img, i) => {
-      const url = img.urlDefault || img.url;
-      if (!url) return;
-      const origUrl = xhsTransformOriginal(url);
-      media.push({ url: origUrl, type: 'image', filename: `image_${i + 1}.jpg` });
-    });
-  }
-
-  // 封面
-  const coverUrl = note.imageList?.[0]?.urlDefault ?? note.video?.image?.firstFrameUrl ?? '';
-
-  const meta = {
-    source: 'xhs',
-    postId: info.postId,
-    title, isVideo,
-    coverUrl,
-    desc: note.desc ?? '',
-    tags: (note.tagList ?? []).map(t => t.name ?? t.id).filter(Boolean),
-    likeCount: note.interactInfo?.likedCount ?? 0,
-    collectCount: note.interactInfo?.collectCount ?? 0,
-    commentCount: note.interactInfo?.commentCount ?? 0,
-    url: resolvedUrl,
-    mediaCount: media.filter(m => m.type !== 'image' || !m.filename.includes('cover')).length,
-  };
-
+async function fetchXhs(input: string): Promise<FetchResult> {
+  const post = await fetchXhsPost(input);
+  const { images, video, ...meta } = post;
+  const media = xhsMedia(post, sanitize(post.title));
   const body = [
-    note.desc ? `${note.desc}\n` : '',
-    meta.tags.length ? `\n**标签**: ${meta.tags.map(tag => `#${tag}`).join(' ')}\n` : '',
-    isVideo ? `\n**类型**: 视频\n` : `\n**图片数**: ${(note.imageList ?? []).length}\n`,
+    post.desc ? `${post.desc}\n` : '',
+    post.tags.length ? `\n**标签**: ${post.tags.map(tag => `#${tag}`).join(' ')}\n` : '',
+    post.isVideo ? '\n**类型**: 视频\n' : `\n**图片数**: ${images.length}\n`,
   ].filter(Boolean).join('');
 
-  return { platform: 'xhs', url, title, fetched_at: new Date().toISOString(), meta, body_markdown: body, media };
+  return {
+    platform: 'xhs', url: post.url, title: post.title, fetched_at: new Date().toISOString(),
+    meta: { source: 'xhs', ...meta, mediaCount: media.length }, body_markdown: body, media,
+  };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -910,47 +740,15 @@ async function downloadMedia(assets: MediaAsset[], dir: string, platform: Platfo
   mkdirSync(dir, { recursive: true });
 
   for (const asset of assets) {
-    const outPath = join(dir, asset.filename);
+    const headers = platform === 'bilibili' ? BILI_HEADERS
+      : platform === 'xhs' ? xhsHeaders() : { 'User-Agent': randomUA() };
     console.error(`  ↓ ${asset.filename} (${asset.type}${asset.quality ? ' ' + asset.quality : ''})`);
-
     try {
-      // 流式下载，带进度
-      const tryUrls = [asset.url, ...(asset.backupUrls ?? [])];
-      let downloaded = false;
-
-      for (const tryUrl of tryUrls) {
-        try {
-          const headers: Record<string, string> = { 'User-Agent': randomUA() };
-          if (platform === 'bilibili') {
-            Object.assign(headers, BILI_HEADERS);
-          } else if (platform === 'xhs') {
-            headers.Referer = 'https://www.xiaohongshu.com/';
-          }
-
-          const res = await fetch(tryUrl, { headers });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-          // 检测真实扩展名（图片）
-          let finalPath = outPath;
-          if (asset.type === 'image') {
-            const ct = res.headers.get('content-type') ?? '';
-            const ext = ct.includes('png') ? '.png' : ct.includes('webp') ? '.webp' : '.jpg';
-            finalPath = outPath.replace(/\.[^.]+$/, ext);
-          }
-
-          const buf = Buffer.from(await res.arrayBuffer());
-          writeFileSync(finalPath, buf);
-          console.error(`    ✓ ${(buf.length / 1024).toFixed(0)} KB → ${finalPath}`);
-          downloaded = true;
-          break;
-        } catch (e: any) {
-          console.error(`    ✗ 尝试失败: ${e.message}`);
-        }
-      }
-
-      if (!downloaded) console.error(`    ✗ 所有地址均失败，跳过`);
-    } catch (e: any) {
-      console.error(`    ✗ ${asset.filename}: ${e.message}`);
+      const { path, size } = await downloadFile(asset, dir, headers);
+      console.error(`    ✓ ${(size / 1024).toFixed(0)} KB → ${path}`);
+    } catch (error) {
+      console.error(`    ✗ ${asset.filename}: ${error}`);
+      if (platform === 'xhs') process.exitCode = 1;
     }
   }
 
@@ -1040,7 +838,7 @@ async function main() {
   const quality   = String(flags.quality ?? '360p');
   const mode      = String(flags.mode ?? 'gui');
 
-  console.error(`平台: ${platform}  URL: ${url}`);
+  console.error(platform === 'xhs' ? '平台: xhs' : `平台: ${platform}  URL: ${url}`);
 
   let result: FetchResult;
   try {

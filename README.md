@@ -60,9 +60,10 @@ codex features disable omit_skill_descriptions
 | --- | --- |
 | 说人话、改写、翻译、科研和工程说明 | `plain-rigorous-writing` |
 | 架构图、实验曲线、三维图、对比矩阵 | `visualization`。Codex 聊天内的 Pele 结构图再用 `visualization-codex` |
-| 微信公众号文章、B 站视频和 BV 号、小红书正文、小宇宙音频、混合平台 | `omni-fetch`，每次传一个链接 |
-| 小红书图片或视频、小宇宙节目笔记、知乎专栏及已加载评论 | 分别用 `xhs-fetch`、`xiaoyuzhou-fetch`、`zhihu-fetch` |
-| 普通网页元数据、JSON、`llms.txt` | `web-parse`。只需 Markdown 时也可直接用 Defuddle |
+| 微信公众号文章、B 站视频和 BV 号、小红书正文或正文连同媒体、小宇宙音频、混合平台 | `omni-fetch`，每次传一个链接 |
+| 仅下载小红书图片或视频、小宇宙节目笔记、知乎专栏及已加载评论 | 分别用 `xhs-fetch`、`xiaoyuzhou-fetch`、`zhihu-fetch` |
+| 普通网页正文、Markdown、JSON 或单项元数据 | 外部 `defuddle` 技能 |
+| 从 `llms.txt` 或文档目录选页、整理多页内容 | `web-parse`，其中的 HTML 页面交给 Defuddle 提取 |
 | 明确要求另开 Codex、Gemini 或多模型讨论 | 分别用 `codex`、`gemini-cli`、`roundtable` |
 
 ## 更新与移除
@@ -129,7 +130,8 @@ npm --prefix plugins/web/tools/zhihu-fetch install --no-package-lock
 - 网页工具建议用 Node.js 22+。从 Codex 技能目录定位 `../../tools` 前，先解析真实路径。四个配套技能给出了可直接使用的 Node 命令。请将输出保存到用户指定的位置。
 - `omni-fetch` 和 `zhihu-fetch` 用 `tsx` 直接运行源码。B 站分离音视频合并需要 `ffmpeg`。知乎首次使用需在 `plugins/web/tools/zhihu-fetch` 中执行 `npx tsx auth.ts login`，在本机完成登录。
 - 小红书和小宇宙的 `npm run cli -- ...` 会先编译当前 TypeScript。直接调用 `dist/` 或使用独立 MCP 时，源码变更后需在工具目录运行 `npm run build` 并重启已启动的服务。
-- `web-parse` 需要 `defuddle` CLI。`ai-tools` 按任务使用本机已安装并登录的模型 CLI。
+- `omni-fetch` 直接读取同一插件中 `xhs-fetch-mcp/src/` 的解析与下载源码。只使用 `omni-fetch` 时，安装它自己的依赖即可。请保留整个 `web` 插件目录。
+- `web-parse` 只补充站点文档导航和多页整理。单页提取优先用已有的 Defuddle，安装和用法由外部技能维护。`ai-tools` 按任务使用本机已安装并登录的模型 CLI。
 
 小红书和小宇宙工具也可以作为独立的 MCP server 运行。构建后，Codex 可用以下命令注册小宇宙 MCP。将路径换成实际检出的绝对路径。
 

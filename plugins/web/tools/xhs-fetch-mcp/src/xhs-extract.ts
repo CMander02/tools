@@ -1,16 +1,14 @@
-/**
- * Xiaohongshu (小红书) Image Extraction Module
- * Ported from Cloudflare Pages implementation
- */
-
+// Both omni-fetch (via tsx) and the standalone CLI/MCP (via tsc) use this source.
+// Keep it independent of the MCP SDK and of generated dist/ files.
 import { getRandomUserAgent } from './user-agent.js';
+import type { MediaAsset } from './download.js';
 
-interface PostInfo {
+export interface PostInfo {
   postId: string;
   xsecToken: string;
 }
 
-interface VideoStream {
+export interface VideoStream {
   url: string;
   backupUrls: string[];
   width: number;
@@ -22,231 +20,157 @@ interface VideoStream {
   format: string;
 }
 
-interface ExtractionResult {
+export interface ExtractionResult {
   images: string[];
   title: string;
   isVideo: boolean;
   video?: VideoStream;
 }
 
-/**
- * Check if content contains Xiaohongshu short link
- */
-const isShortLink = (input: string): boolean => {
-  return /https?:\/\/xhslink\.com\/[a-zA-Z0-9\/]+/.test(input);
-};
+interface Stream {
+  masterUrl?: string;
+  backupUrls?: string[];
+  width?: number;
+  height?: number;
+  videoDuration?: number;
+  duration?: number;
+  qualityType?: string;
+  size?: number;
+  format?: string;
+}
 
-/**
- * Extract short link from mixed content and resolve to full URL
- */
-const parseShortLink = async (content: string): Promise<string | null> => {
-  try {
-    // Extract short link using regex
-    const shortLinkRegex = /(https?:\/\/xhslink\.com\/[a-zA-Z0-9\/]+)/;
-    const match = content.match(shortLinkRegex);
-
-    if (!match) {
-      return null;
-    }
-
-    const shortUrl = match[1];
-
-    // Use fetch with redirect follow to get the final URL
-    const response = await fetch(shortUrl, {
-      method: 'GET',
-      redirect: 'follow',
-      headers: {
-        'User-Agent': getRandomUserAgent(),
-        Referer: 'https://www.xiaohongshu.com/',
-        Accept:
-          'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-      },
-    });
-
-    // Return the final URL after all redirects
-    return response.url;
-  } catch (error: any) {
-    console.error('Failed to parse short link:', error.message);
-    return null;
-  }
-};
-
-/**
- * Extract postId and xsecToken from URL
- */
-const extractPostInfo = (input: string): PostInfo | null => {
-  // Extract URL part
-  const urlRegex = /https?:\/\/(www\.)?xiaohongshu\.com\/[^\s?]*(\?[^\s]*)?/;
-  const match = input.match(urlRegex);
-  if (!match) return null;
-
-  const urlObj = new URL(match[0]);
-  const path = urlObj.pathname;
-
-  // Extract Post ID (support explore, discovery/item, user/profile)
-  const idMatch = path.match(/(?:explore|item|profile)\/([a-z0-9]+)/i);
-  const postId = idMatch ? idMatch[1] : null;
-
-  // Extract xsec_token
-  const xsecToken = urlObj.searchParams.get('xsec_token');
-
-  if (!postId || !xsecToken) return null;
-
-  return { postId, xsecToken };
-};
-
-/**
- * Transform CDN/thumbnail URLs to original quality URLs
- */
-const transformToOriginal = (urlStr: string): string => {
-  try {
-    const url = new URL(urlStr);
-    const { hostname, pathname } = url;
-
-    // Case 1: xhscdn.com domain conversion
-    if (hostname.includes('xhscdn.com')) {
-      const segments = pathname.split('/').filter(Boolean);
-      // Match pattern: [subdomain, domain, date(12), hash(32), *subdirs, id!...]
-      const subdirsAndId = segments.slice(2);
-      const lastSegment = subdirsAndId.pop() || '';
-      const imageId = lastSegment.split('!')[0];
-
-      return `https://ci.xiaohongshu.com/${[...subdirsAndId, imageId].join('/')}`;
-    }
-
-    // Case 2: ci.xiaohongshu.com (remove query params)
-    if (hostname === 'ci.xiaohongshu.com') {
-      return `${url.origin}${pathname}`;
-    }
-
-    return urlStr;
-  } catch {
-    return urlStr;
-  }
-};
-
-/**
- * Extract the best video stream from note data
- * Prefers h265 > h264, picks highest quality available
- */
-const extractVideoStream = (noteData: any): VideoStream | null => {
-  const stream = noteData?.video?.media?.stream;
-  if (!stream) return null;
-
-  // Try codecs in preference order
-  for (const codec of ['h265', 'h264', 'av1', 'h266']) {
-    const streams = stream[codec];
-    if (!Array.isArray(streams) || streams.length === 0) continue;
-
-    // Pick the first (usually best/only) stream
-    const s = streams[0];
-    return {
-      url: s.masterUrl,
-      backupUrls: s.backupUrls || [],
-      width: s.width,
-      height: s.height,
-      duration: Math.round((s.videoDuration || s.duration || 0) / 1000),
-      codec,
-      quality: s.qualityType || 'unknown',
-      size: s.size || 0,
-      format: s.format || 'mp4',
-    };
-  }
-
-  return null;
-};
-
-/**
- * Fetch post data and extract images
- */
-const fetchPostData = async (postId: string, xsecToken: string): Promise<ExtractionResult> => {
-  const targetUrl = `https://www.xiaohongshu.com/explore/${postId}?xsec_token=${xsecToken}`;
-
-  const response = await fetch(targetUrl, {
-    headers: {
-      'User-Agent': getRandomUserAgent(),
-      Referer: 'https://www.xiaohongshu.com/',
-      Accept:
-        'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-      Cookie: 'webId=anonymous',
-    },
-  });
-
-  if (!response.ok) {
-    throw new Error(`XHS returned ${response.status}`);
-  }
-
-  const html = await response.text();
-
-  // Extract window.__INITIAL_STATE__
-  const stateRegex = /window\.__INITIAL_STATE__\s*=\s*({[\s\S]*?})(?:<\/script>|;|$)/;
-  const match = html.match(stateRegex);
-
-  if (!match) {
-    throw new Error('Initial state not found');
-  }
-
-  // Parse JSON (replace undefined with null)
-  const state = JSON.parse(match[1].replace(/:undefined/g, ':null'));
-  const noteData = state.note?.noteDetailMap?.[postId]?.note;
-
-  if (!noteData) {
-    throw new Error('Note data not found');
-  }
-
-  // Check if it's a video post
-  const isVideo = noteData.type === 'video' || noteData.videoList?.length > 0;
-
-  if (isVideo) {
-    const videoInfo = extractVideoStream(noteData);
-    return {
-      images: [],
-      title: noteData.title || '',
-      isVideo: true,
-      video: videoInfo ?? undefined,
-    };
-  }
-
-  if (!noteData.imageList || noteData.imageList.length === 0) {
-    throw new Error('Image list not found');
-  }
-
-  const originalImages = noteData.imageList.map((img: any) =>
-    transformToOriginal(img.urlDefault || img.url)
-  );
-
-  return {
-    images: originalImages,
-    title: noteData.title || '',
-    isVideo: false,
+interface Note {
+  type?: string;
+  title?: string;
+  desc?: string;
+  imageList?: { urlDefault?: string; url?: string }[];
+  videoList?: unknown[];
+  video?: {
+    image?: { firstFrameUrl?: string };
+    media?: { stream?: Record<string, Stream[]> };
   };
-};
+  tagList?: { name?: string; id?: string }[];
+  interactInfo?: { likedCount?: string | number; collectCount?: string | number; commentCount?: string | number };
+}
 
-/**
- * Main extraction function
- * Accepts mixed content: share button text, short links, or full URLs
- */
-export const extractImages = async (content: string): Promise<ExtractionResult> => {
-  let contentToProcess = content;
+export function xhsHeaders() {
+  return { 'User-Agent': getRandomUserAgent(), Referer: 'https://www.xiaohongshu.com/' };
+}
 
-  // If it's a short link (or contains one), resolve it first
-  if (isShortLink(content)) {
-    const fullLink = await parseShortLink(content);
-    if (!fullLink) {
-      throw new Error('Failed to resolve short link');
+function postInfo(url: URL): PostInfo {
+  const postId = url.pathname.match(/^\/(?:explore|discovery\/item|item|user\/profile)\/([a-z0-9]+)(?:\/|$)/i)?.[1];
+  const xsecToken = url.searchParams.get('xsec_token');
+  if (!/(^|\.)xiaohongshu\.com$/.test(url.hostname) || !postId || !xsecToken) {
+    throw new Error('Expected a Xiaohongshu post URL with xsec_token.');
+  }
+  return { postId, xsecToken };
+}
+
+function findNote(value: unknown, postId: string): Note | undefined {
+  if (!value || typeof value !== 'object') return;
+  const obj = value as Record<string, unknown>;
+  const id = obj.noteId ?? obj.id ?? obj.note_id;
+  if (id === postId && ('type' in obj || 'video' in obj || 'imageList' in obj || 'desc' in obj)) {
+    return obj as Note;
+  }
+  for (const child of Object.values(obj)) {
+    const note = findNote(child, postId);
+    if (note) return note;
+  }
+}
+
+function parseNote(html: string, postId: string): Note {
+  const raw = html.match(/window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?)(?:<\/script>|$)/)?.[1];
+  if (!raw) throw new Error('Initial state not found');
+  // Keep quoted text intact, normalize JS undefined, and stop at the first statement boundary.
+  const json = raw.replace(/"(?:\\.|[^"\\])*"|\bundefined\b|;[\s\S]*/g, token => {
+    if (token.startsWith('"')) return token;
+    return token === 'undefined' ? 'null' : '';
+  });
+  const state = JSON.parse(json);
+  const entry = state?.note?.noteDetailMap?.[postId];
+  const note = entry?.note ?? entry?.noteInfo ?? (entry?.type ? entry : undefined);
+  if (note && (note.noteId ?? note.note_id ?? note.id ?? postId) === postId) return note;
+
+  // The map can be keyed by "undefined" and can contain several unrelated notes.
+  const match = findNote(state, postId);
+  if (!match) throw new Error('Note data not found');
+  return match;
+}
+
+function originalImage(input: string): string {
+  try {
+    const url = new URL(input);
+    if (/(^|\.)xhscdn\.com$/.test(url.hostname)) {
+      const path = url.pathname.split('/').filter(Boolean).slice(2).join('/').split('!')[0];
+      if (path) return `https://ci.xiaohongshu.com/${path}`;
     }
-    contentToProcess = fullLink;
+    if (url.hostname === 'ci.xiaohongshu.com') return url.origin + url.pathname;
+  } catch {
+    // Keep unfamiliar URLs unchanged.
   }
+  return input;
+}
 
-  // Extract post info from the URL
-  const info = extractPostInfo(contentToProcess);
-
-  if (!info) {
-    throw new Error('Invalid Xiaohongshu URL. Could not extract postId or xsecToken.');
+function videoStream(note: Note): VideoStream | undefined {
+  for (const codec of ['h265', 'h264', 'av1', 'h266']) {
+    const streams = note.video?.media?.stream?.[codec];
+    if (!Array.isArray(streams)) continue;
+    const s = streams.find(stream => stream?.masterUrl);
+    if (!s?.masterUrl) continue;
+    return {
+      url: s.masterUrl, backupUrls: s.backupUrls ?? [],
+      width: s.width ?? 0, height: s.height ?? 0,
+      duration: Math.round((s.videoDuration || s.duration || 0) / 1000),
+      codec, quality: s.qualityType || codec, size: s.size ?? 0,
+      format: s.format && /^[a-z0-9]+$/i.test(s.format) ? s.format : 'mp4',
+    };
   }
+}
 
-  // Fetch and extract images
-  return await fetchPostData(info.postId, info.xsecToken);
-};
+export async function fetchXhsPost(content: string) {
+  const link = content.match(/https?:\/\/(?:[\w-]+\.)*(?:xiaohongshu\.com|xhslink\.com)\/[^\s<>"'，。！？、【】（）…]+/i)?.[0];
+  if (!link) throw new Error('No Xiaohongshu URL found.');
+  const url = new URL(link.replace(/[.,;!)]*$/, ''));
+  const short = /(^|\.)xhslink\.com$/.test(url.hostname);
+  const direct = short ? undefined : postInfo(url);
+  // Follow short links once. Rebuilding /discovery/item/ as /explore/ can invalidate a share.
+  const response = await fetch(url.href, {
+    headers: { ...xhsHeaders(), Accept: 'text/html', Cookie: 'webId=anonymous' },
+    redirect: 'follow',
+  });
+  if (!response.ok) throw new Error(`XHS returned ${response.status}`);
+  const source = short ? new URL(response.url) : url;
+  const { postId } = direct ?? postInfo(source);
+  const note = parseNote(await response.text(), postId);
+  const isVideo = note.type === 'video' || !!note.videoList?.length;
+  const images = isVideo ? [] : (note.imageList ?? [])
+    .map(img => img.urlDefault || img.url)
+    .filter((url): url is string => Boolean(url))
+    .map(originalImage);
+  return {
+    postId, url: source.href, title: note.title || note.desc || '', desc: note.desc ?? '',
+    isVideo, images, video: isVideo ? videoStream(note) : undefined,
+    coverUrl: note.imageList?.[0]?.urlDefault ?? note.video?.image?.firstFrameUrl ?? '',
+    tags: (note.tagList ?? []).map(tag => tag.name ?? tag.id).filter(Boolean),
+    likeCount: note.interactInfo?.likedCount ?? 0,
+    collectCount: note.interactInfo?.collectCount ?? 0,
+    commentCount: note.interactInfo?.commentCount ?? 0,
+  };
+}
 
-export type { ExtractionResult, PostInfo, VideoStream };
+// Keep the existing media-only API. Text-only posts are valid for omni-fetch.
+export async function extractImages(content: string): Promise<ExtractionResult> {
+  const { title, isVideo, images, video } = await fetchXhsPost(content);
+  if (!isVideo && !images.length) throw new Error('Image list not found');
+  return { title, isVideo, images, video };
+}
+
+export function xhsMedia(post: ExtractionResult, videoName = 'video'): MediaAsset[] {
+  const v = post.video;
+  if (v) return [{
+    url: v.url, backupUrls: v.backupUrls, type: 'video', filename: `${videoName}.${v.format}`,
+    quality: v.quality, width: v.width, height: v.height, size: v.size,
+  }];
+  return post.images.map((url, i) => ({ url, type: 'image', filename: `image_${i + 1}.jpg` }));
+}

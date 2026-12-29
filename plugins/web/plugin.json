@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "web",
-  "version": "0.2.0",
-  "description": "Extract web pages and fetch public media and podcast information."
+  "version": "0.3.0",
+  "description": "Navigate documentation and extract platform-specific posts, media and podcast information."
 }
