@@ -83,7 +83,7 @@ git pull --ff-only
 
 | 名称 | 文件 | 功能说明 |
 | --- | --- | --- |
-| 聚合媒体下载 | [media-downloader.user.js](tampermonkey/media-downloader.user.js) | 在 X、B 站动态、小红书、微博、Pixiv 和 Discord Web 下载媒体，支持 Discord 单图、连发图片和合集、Pixiv 小说导出、分站目录、图片 XMP 元数据和 WebDAV 后台上传 |
+| 聚合媒体下载 | [media-downloader.user.js](tampermonkey/media-downloader.user.js) | 在 X、B 站动态与评论、小红书、微博、Pixiv 和 Discord Web 下载媒体，支持 Discord 单图、连发图片和合集、Pixiv 小说导出、分站目录、图片 XMP 元数据和 WebDAV 后台上传 |
 | NotebookLM 思维导图工具 | [notebook-mindmap.user.js](tampermonkey/notebook-mindmap.user.js) | 展开与收起导图分支，预览、复制和下载带 YAML 头的 Markdown，下载导图图片 |
 | Pixiv 小说阅读布局 | [pixiv-novel-layout.user.js](tampermonkey/pixiv-novel-layout.user.js) | 在 Pixiv 桌面版小说阅读页居中正文，并将侧栏靠右排列 |
 

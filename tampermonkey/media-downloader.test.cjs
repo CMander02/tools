@@ -9,7 +9,7 @@ const source = fs.readFileSync(path.join(__dirname, 'media-downloader.user.js'),
 const startup = source.indexOf("  try { if (site !== 'pixiv'");
 assert.ok(startup > 0, 'userscript startup exists');
 
-function load(hostname = 'x.com', downloadMode = 'browser', overrides = {}) {
+function load(hostname = 'x.com', downloadMode = 'browser', overrides = {}, start = false) {
   const downloads = [];
   const window = { showDirectoryPicker() { assert.fail('unexpected folder picker'); } };
   window.top = window;
@@ -24,7 +24,8 @@ function load(hostname = 'x.com', downloadMode = 'browser', overrides = {}) {
     'globalThis.api = { contextFor, filePath, saveFile, defaults, options, enqueueDownload, takeBiliDownload, ' +
     'captureJson, captureXPageData, resolvePosts, discordImage, ' +
     'requestBiliTab, biliPost, captureOther, resolveBili, weiboPost, resolveWeibo, videoSource, scheduleScan, uploaded: () => uploadQueue, ' +
-    'cleanLink, resolvePixiv, saveMedia, configuredWebdav, checkWebdav, idle: () => queue };\n})();', context);
+    'cleanLink, resolvePixiv, saveMedia, configuredWebdav, checkWebdav, idle: () => queue };\n' +
+    (start ? source.slice(startup) : '})();'), context);
   return { ...context.api, downloads, window };
 }
 
@@ -557,7 +558,7 @@ test('Bilibili extracts linked pictures from the repost, excluding emoji and the
   assert.deepEqual(Array.from(opus.media, item => item.source.url), biliOriginals);
 });
 
-function biliDom(t, html, url = 'https://space.bilibili.com/1234/dynamic') {
+function biliDom(t, html, url = 'https://space.bilibili.com/1234/dynamic', config = {}) {
   try { require.resolve('jsdom'); }
   catch { t.skip('Install jsdom to run the Bilibili DOM regression test'); return; }
   const { JSDOM } = require('jsdom');
@@ -566,20 +567,142 @@ function biliDom(t, html, url = 'https://space.bilibili.com/1234/dynamic') {
   const { document, location } = window;
   const requests = [];
   const api = load(location.hostname, 'browser', {
-    document, location, getComputedStyle: window.getComputedStyle.bind(window),
+    window, unsafeWindow: window, document, location, MutationObserver: window.MutationObserver,
+    getComputedStyle: window.getComputedStyle.bind(window),
+    GM_registerMenuCommand() {}, GM_addValueChangeListener() {}, GM_getTab() {},
     requestAnimationFrame: callback => { callback(); },
-    ...siteStorage({ feedback: false, metadataMode: 'off', filename: '%author%_%postid%_%index%of%total%.%ext%' }),
+    ...siteStorage({ feedback: false, metadataMode: 'off', filename: '%author%_%postid%_%index%of%total%.%ext%', ...config }),
     GM_xmlhttpRequest: req => {
       requests.push(req.url);
       const response = req.responseType === 'json' ? { code: 0, data: biliPhotos } :
         new Blob([Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10)]);
       req.onload({ status: 200, response });
     },
-  });
-  api.scheduleScan();
+  }, true);
   api.scheduleScan();
   return { ...api, document, requests };
 }
+
+const biliVideo = 'https://www.bilibili.com/video/BV1test12345/';
+function biliComponent(parent, name, html = '') {
+  const host = parent.ownerDocument.createElement(name);
+  const root = host.attachShadow({ mode: 'open' });
+  root.innerHTML = html;
+  parent.append(host);
+  return root;
+}
+
+function biliComment(parent, id, author, images, reply = false) {
+  const root = biliComponent(parent, reply ? 'bili-comment-reply-renderer' : 'bili-comment-renderer',
+    '<a id="user-avatar"><img src="//i0.hdslb.com/bfs/face/avatar.jpg"></a>');
+  const data = { rpid_str: id, mid_str: '8899', ctime: 1767225600, member: { uname: author },
+    content: { message: 'Comment ' + id, pictures: images.map(img_src => ({ img_src })),
+      emote: { smile: { url: '//i0.hdslb.com/bfs/emote/smile.png' } } } };
+  root.host.data = data;
+  biliComponent(root, 'bili-rich-text', '<p id="contents">Comment <img src="//i0.hdslb.com/bfs/emote/smile.png"></p>');
+  const actions = biliComponent(root, 'bili-comment-action-buttons-renderer',
+    '<div id="like"><button>赞</button></div><div id="reply"><button>回复</button></div><div id="more"></div>');
+  actions.host.data = data;
+  return { root, actions, data };
+}
+
+test('Bilibili downloads only the selected comment, preserving its order, author and reply permalink', async t => {
+  const api = biliDom(t, '', biliVideo + '?p=2&spm_id_from=tracking#other', { metadataMode: 'json' });
+  if (!api) return;
+  const { document, requests, downloads } = api;
+  const list = biliComponent(document.body, 'bili-comments');
+  const thread = biliComponent(list, 'bili-comment-thread-renderer');
+  const id = '1234567890123456789';
+  const main = biliComment(thread, id, 'Artist', [biliPhotos[0].src, biliPhotos[1].src, biliPhotos[0].src,
+    'https://i0.hdslb.com.invalid/bfs/new_dyn/unrelated.jpg']);
+  const pictures = biliComponent(main.root, 'bili-comment-pictures-renderer',
+    '<img src="//i2.hdslb.com/bfs/new_dyn/p0.png@176w_176h.webp"><img src="//i2.hdslb.com/bfs/new_dyn/p1.png@176w_176h.webp">');
+  const replies = biliComponent(thread, 'bili-comment-replies-renderer');
+  const plain = biliComment(replies, '22', 'Plain', [], true);
+  api.scheduleScan();
+  api.scheduleScan();
+  assert.equal(plain.actions.querySelector('button.xmd-native'), null);
+  assert.equal(main.actions.querySelectorAll('.xmd-bili-comment').length, 1);
+  assert.equal(requests.length, 0);
+  main.actions.querySelector('.xmd-bili-comment').click();
+  await api.idle();
+  assert.deepEqual(requests, biliOriginals.slice(0, 2));
+  assert.equal(downloads[0].name, 'Bilibili/Artist_' + id + '_1of2.png');
+  const meta = JSON.parse(await downloads[1].url.text());
+  assert.equal(meta.description, 'Comment ' + id);
+  assert.equal(meta.source, biliVideo + '?p=2#reply' + id);
+  assert.equal(meta.created, '2026-01-01T00:00:00.000Z');
+  assert.equal(meta.author_id, '8899');
+  assert.equal(meta.identifier, id);
+
+  // Expanding replies only changes the nested shadow tree. The document observer cannot see it.
+  const child = biliComment(replies, '33', 'Reply', [biliPhotos[2].src], true);
+  await new Promise(resolve => setImmediate(resolve));
+  child.actions.querySelector('.xmd-bili-comment').click();
+  await api.idle();
+  assert.deepEqual(requests.slice(2), [biliOriginals[2]]);
+  assert.equal(downloads[4].name, 'Bilibili/Reply_33_1of1.png');
+  assert.equal(JSON.parse(await downloads[5].url.text()).source, biliVideo + '?p=2#reply33');
+  main.data.content.pictures = [];
+  pictures.host.remove();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(main.actions.querySelector('.xmd-bili-comment'), null);
+});
+
+test('Bilibili resolves native comment thumbnails and keeps the clicked album in the shared viewer', async t => {
+  const api = biliDom(t, '', biliVideo);
+  if (!api) return;
+  const { document, requests, downloads } = api;
+  const list = biliComponent(document.body, 'bili-comments');
+  const thread = biliComponent(list, 'bili-comment-thread-renderer');
+  const first = biliComment(thread, '44', 'First', []);
+  const pictures = biliComponent(first.root, 'bili-comment-pictures-renderer');
+  delete first.data.content.pictures;
+  const other = biliComponent(list, 'bili-comment-thread-renderer');
+  biliComment(other, '55', 'Other', [biliOriginals[1], biliOriginals[2]]);
+  api.scheduleScan();
+  pictures.innerHTML = '<img src="' + biliOriginals[0] + '@176w_176h.webp">' +
+    '<img src="' + biliOriginals[1] + '@176w_176h.webp"><img src="//i0.hdslb.com/bfs/face/badge.jpg">';
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(first.actions.querySelector('.xmd-bili-comment'));
+  pictures.querySelector('img').click();
+  document.body.insertAdjacentHTML('beforeend', '<div class="pswp pswp--open">' +
+    '<div class="pswp__top-bar"><button class="pswp__button--zoom"></button></div>' +
+    '<div class="pswp__item" aria-hidden="true"><img class="pswp__img" src="' + biliOriginals[2] + '"></div>' +
+    '<div class="pswp__item" aria-hidden="false"><img class="pswp__img" src="' + biliOriginals[1] + '"></div></div>');
+  api.scheduleScan();
+  document.querySelector('.xmd-bili-all').click();
+  await api.idle();
+  assert.deepEqual(requests, biliOriginals.slice(0, 2));
+  assert.equal(downloads[1].name, 'Bilibili/First_44_2of2.png');
+  document.querySelector('[aria-hidden="false"] img').src = 'https://i0.hdslb.com/bfs/archive/cover.jpg';
+  api.scheduleScan();
+  assert.equal(document.querySelector('.xmd-bili-all'), null);
+});
+
+test('Bilibili discovers comments under an unfamiliar display extension and handles a reused toolbar', async t => {
+  const api = biliDom(t, '', 'https://t.bilibili.com/', { metadataMode: 'json', original: false });
+  if (!api) return;
+  const { document, downloads, requests } = api;
+  const wrapper = biliComponent(document.body, 'custom-layout', '<div class="bili-dyn-item" data-dyn-id="' + biliId + '"></div>');
+  const comments = biliComponent(wrapper.querySelector('.bili-dyn-item'), 'bili-comments');
+  const thread = biliComponent(comments, 'bili-comment-thread-renderer');
+  const { root, actions } = biliComment(thread, '101', 'First', [biliOriginals[0]]);
+  const album = biliComponent(root, 'bili-comment-pictures-renderer', '<img src="' + biliOriginals[0] + '@88w.webp">');
+  album.querySelector('img').dispatchEvent(new document.defaultView.Event('pointerover', { bubbles: true, composed: true }));
+  const button = actions.querySelector('.xmd-bili-comment');
+  assert.ok(button);
+  assert.equal(requests.length, 0);
+  root.host.data = { rpid_str: '202', member: { uname: 'Second' }, content: { pictures: [{ img_src: biliOriginals[1] }] } };
+  const preview = 'https://i1.hdslb.com/bfs/new_dyn/p1.png@176w.webp';
+  album.querySelector('img').src = preview;
+  button.click();
+  await api.idle();
+  assert.deepEqual(requests, [preview]);
+  assert.equal(downloads[0].name, 'Bilibili/Second_202_1of1.png');
+  assert.equal(JSON.parse(await downloads[1].url.text()).source, 'https://www.bilibili.com/opus/' + biliId + '#reply202');
+  assert.equal(actions.querySelectorAll('.xmd-bili-comment').length, 1);
+});
 
 const biliLink = '<span class="bili-rich-text-viewpic" data-module="desc" data-type="viewpic" data-oid="' +
   biliId + '">查看图片(9)</span>';
@@ -846,6 +969,9 @@ test('Bilibili embedded downloads use the parent tab or fall back to a single-us
   assert.equal(target.origin + target.pathname, 'https://www.bilibili.com/opus/' + id);
   assert.match(target.hash, /^#xmd-download=[a-f0-9-]{36}$/);
   assert.equal(records.get('bili-download-request:' + target.hash.split('=')[1]).id, id);
+  const url = 'https://www.bilibili.com/opus/' + id + '#reply111222333444';
+  api.requestBiliTab({ type: 'download', posts: [{ id: '111222333444', platform: 'bili', url }] });
+  assert.equal(target.href, url);
 });
 
 test('WebDAV is opt-in, keeps credentials out of media and mirrors the local file only after saving', async () => {

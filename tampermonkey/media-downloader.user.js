@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         聚合媒体下载
 // @namespace    https://github.com/CMander02/tools
-// @version      1.7.4
-// @description  下载 X、B 站动态、小红书、微博、Pixiv 和 Discord 的媒体。支持分站目录、设备命名、图片元数据和 WebDAV 后台上传。
+// @version      1.8.0
+// @description  下载 X、B 站动态与评论、小红书、微博、Pixiv 和 Discord 的媒体。支持分站目录、设备命名、图片元数据和 WebDAV 后台上传。
 //
 // @homepageURL  https://github.com/CMander02/tools/tree/main/tampermonkey
 // @downloadURL  https://raw.githubusercontent.com/CMander02/tools/main/tampermonkey/media-downloader.user.js
@@ -2154,7 +2154,7 @@
     const ui = optionGroup(right, siteNames[site] + ' 的按钮与提示');
     ui.append(element('small', {
       x: '时间线和图片查看器：下载按钮位于分享按钮旁。右键下载按钮可打开设置。',
-      bili: '动态操作栏和详情页侧栏可直接下载「查看图片」里的整组原图。大图预览时可点右上角「下载全部」。右键下载按钮可打开设置。',
+      bili: '在动态操作栏、详情页侧栏或带图评论的「回复」旁下载整组图片。大图预览时可点右上角「下载全部」。右键下载按钮可打开设置。',
       xhs: '笔记详情：下载按钮位于分享按钮旁。图片预览：带 all 标记的按钮下载整篇笔记。右键下载按钮可打开设置。',
       weibo: '帖子和视频的操作栏均有下载按钮。展开图片后，带 all 标记的按钮可下载整条微博。右键下载按钮可打开设置。',
       pixiv: '作品和小说详情页：下载按钮位于页面右下角。右键下载按钮可打开设置。',
@@ -2300,6 +2300,10 @@
   }
 
   const biliCards = '.bili-dyn-item,.moment-card,.moment-card-shell';
+  const biliCommentRows = 'bili-comment-renderer,bili-comment-reply-renderer';
+  const biliCommentHosts = 'bili-comments,bili-comments-popup,bili-comment-thread-renderer,bili-comment-replies-renderer,' +
+    biliCommentRows;
+  let biliPreviewComment;
   const biliPictureLink = ':is(.bili-rich-text-viewpic,[data-type="viewpic"]):not(.bili-dyn-item__interaction *)';
   const biliPictureApi = '/x/polymer/web-dynamic/v1/detail/pic';
   const biliPictures = [
@@ -2836,7 +2840,7 @@
   }
 
   function biliPhotos(pics) {
-    return Array.isArray(pics) ? pics.map(pic => biliImage(pic?.url || pic?.src)).filter(Boolean) : [];
+    return Array.isArray(pics) ? pics.map(pic => biliImage(pic?.url || pic?.src || pic?.img_src)).filter(Boolean) : [];
   }
 
   function biliLinkPhotos(link) {
@@ -3290,11 +3294,65 @@
     return { posts, warnings };
   }
 
+  function biliCommentUrl(row, id) {
+    // In a feed the address bar identifies the list, not the post containing the comment.
+    const anchor = id ? '#reply' + id : '';
+    for (let node = row; node; node = node.getRootNode().host) {
+      const card = node.closest(biliCards);
+      const dynamicId = card && biliCardId(card);
+      if (dynamicId) return biliOpusUrl(dynamicId) + anchor;
+    }
+    return (cleanLink(location.href)?.href || location.origin + location.pathname) + anchor;
+  }
+
+  function biliCommentPost(row) {
+    const root = row.shadowRoot;
+    const actions = root.querySelector('bili-comment-action-buttons-renderer');
+    const album = root.querySelector('bili-comment-pictures-renderer');
+    const data = row.data || actions?.data;
+    const pictures = data?.content?.pictures ?? album?.list;
+    if (!pictures?.length && !album) return null;
+    // Only inspect the attachment component. Avatars, emoji and badges also use hdslb.com.
+    const thumbnails = [...(album?.shadowRoot?.querySelectorAll('img') || [])]
+      .map(img => biliImage(imageAt(img))).filter(item => item && /\/bfs\/(?:new_dyn|album)\//.test(item.source.url));
+    const originals = biliPhotos(pictures);
+    const media = uniqueAssets(originals.length ? originals : thumbnails);
+    if (!media.length) return null;
+    for (const item of media) {
+      const thumb = thumbnails.find(pic => pic.id === item.id);
+      if (thumb) item.photo = thumb.photo;
+    }
+    const id = numeric(data?.rpid_str, data?.rpid, album?.commentId);
+    const user = root.querySelector('bili-comment-user-info')?.shadowRoot;
+    const richText = root.querySelector('bili-rich-text')?.shadowRoot;
+    return {
+      platform: 'bili', id, url: biliCommentUrl(row, id), media,
+      author: data?.member?.uname || (user && textAt(user, '#user-name')) || '',
+      authorId: numeric(data?.mid_str, data?.member?.mid, data?.mid, root.querySelector('#user-avatar')?.dataset.userProfileId),
+      time: mediaTime(data?.ctime) || domTime(actions?.shadowRoot?.querySelector('#pubdate')),
+      text: data?.content?.message ?? (richText ? textAt(richText, '#contents') : ''),
+      textComplete: typeof data?.content?.message === 'string',
+    };
+  }
+
+  function handleBiliCommentEvent(event) {
+    // A display extension may wrap native comments in another open shadow tree.
+    if (event.type !== 'click' && !event.target.shadowRoot) return;
+    const path = event.composedPath();
+    const row = path.find(node => node.matches?.(biliCommentRows));
+    if (row?.shadowRoot && !observedShadows.has(row.shadowRoot)) watchBiliComments(row.getRootNode());
+    // PhotoSwipe lives outside the comment tree. Two comments can share the very same image.
+    if (event.type !== 'click' || path.some(node => node.matches?.('.pswp'))) return;
+    biliPreviewComment = row?.shadowRoot && path.some(node => node.matches?.('bili-comment-pictures-renderer,bili-rich-text'))
+      ? biliCommentPost(row) : null;
+  }
+
   function biliViewerPost(root, viewer) {
     // PhotoSwipe also keeps the previous and next slides in the DOM.
     const img = viewer.querySelector('.pswp__item[aria-hidden="false"] .pswp__img:not(.pswp__img--placeholder)');
     const photo = img && biliImage(imageAt(img));
     if (!photo) return null;
+    if (biliPreviewComment?.media.some(item => item.id === photo.id)) return biliPreviewComment;
     const stored = cachedForPhotos([photo], '', 'bili');
     const matched = stored?.media.some(item => item.id === photo.id) ? stored : null;
     if (matched?.author) return matched;
@@ -3598,8 +3656,10 @@
             '_blank', 'noopener,noreferrer');
         } else {
           const settings = options();
-          if (settings.destination === 'directory') openBiliDownload(request.posts[0].id || biliId(location.href));
-          else enqueueNativeDownload(request.posts, null, settings);
+          const post = request.posts[0];
+          if (settings.destination !== 'directory') enqueueNativeDownload(request.posts, null, settings);
+          else if (post.url?.endsWith('#reply' + post.id)) window.open(post.url, '_blank', 'noopener,noreferrer');
+          else openBiliDownload(post.id || biliId(location.href));
         }
         return;
       }
@@ -3655,7 +3715,8 @@
       button.type = 'button';
       button.className = 'xmd-native ' + variant;
       const label = variant === 'xmd-bili-all' ? '下载全部图片'
-        : { bili: '下载动态图片', xhs: '下载整篇笔记媒体', weibo: '下载整条微博媒体' }[site];
+        : variant === 'xmd-bili-comment' ? '下载这条评论的全部图片'
+          : { bili: '下载动态图片', xhs: '下载整篇笔记媒体', weibo: '下载整条微博媒体' }[site];
       button.title = label + '（右键打开设置）';
       button.setAttribute('aria-label', label);
       const viewerIcon = variant === 'xmd-xhs-all' && anchor.querySelector('svg path')?.getAttribute('d');
@@ -3667,6 +3728,11 @@
       }
       if (variant === 'xmd-bili-detail') button.append(element('span', '下载'));
       if (variant === 'xmd-bili-all') button.append(element('span', '下载全部'));
+      if (variant === 'xmd-bili-comment') {
+        // The native action bar styles buttons inside its own shadow root.
+        button.firstElementChild.style.cssText = 'width:16px;height:16px;fill:currentColor';
+        button.append(element('span', '下载'));
+      }
       button.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
@@ -3721,7 +3787,37 @@
     if (width && button.style.getPropertyValue('--xmd-native-size') !== width + 'px') button.style.setProperty('--xmd-native-size', width + 'px');
   }
 
+  function watchBiliComments(scope) {
+    // Each level is a separate shadow tree. Watch new threads and expanded replies locally,
+    // without traversing the full comment list on every video player update.
+    for (const host of scope.querySelectorAll(biliCommentHosts)) {
+      const root = host.shadowRoot;
+      if (!root || observedShadows.has(root)) continue;
+      observedShadows.add(root);
+      const row = host.matches(biliCommentRows);
+      const options = { subtree: true, childList: true, characterData: true, attributeFilter: ['src', 'data-src'] };
+      const update = () => {
+        if (!row) return watchBiliComments(root);
+        const album = root.querySelector('bili-comment-pictures-renderer')?.shadowRoot;
+        const bar = root.querySelector('bili-comment-action-buttons-renderer')?.shadowRoot;
+        if (album) observer.observe(album, options);
+        if (!bar) return;
+        observer.observe(bar, options);
+        const anchor = bar.querySelector('#reply') || bar.querySelector('#like');
+        if (anchor && biliCommentPost(host)) {
+          attachNative(anchor, bar, 'xmd-bili-comment', () => [biliCommentPost(host)]);
+        } else {
+          bar.querySelector('.xmd-bili-comment')?.remove();
+        }
+      };
+      const observer = new MutationObserver(update);
+      observer.observe(root, options);
+      update();
+    }
+  }
+
   function scanBili(root) {
+    watchBiliComments(root);
     for (const footer of root.querySelectorAll('.bili-dyn-item__footer,.moment-card__footer')) {
       const card = footer.closest(biliCards) || footer.parentElement;
       if (!hasBiliPictures(card)) {
@@ -3842,6 +3938,10 @@
   registerMenus();
   function start() {
     if (topLevel && options().destination === 'directory') restoreDirectory();
+    if (site === 'bili') {
+      for (const type of ['pointerover', 'focusin', 'click']) document.addEventListener(type, handleBiliCommentEvent, true);
+      window.customElements.whenDefined('bili-comments').then(scheduleScan);
+    }
     if (site === 'bili' && topLevel) {
       pendingBiliDownload = takeBiliDownload();
       if (location.hash === BILI_DIRECTORY_SETTINGS) {
