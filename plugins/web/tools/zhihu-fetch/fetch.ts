@@ -388,6 +388,7 @@ comments_loaded: ${data.comments.length}
 const { values, positionals } = parseArgs({
   args: process.argv.slice(2),
   options: {
+    help: { type: "boolean", short: "h" },
     mode: { type: "string" },
     out: { type: "string", default: "output.md" },
     json: { type: "string" },
@@ -395,7 +396,11 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
 });
 
-const url = positionals[0] ?? "https://zhuanlan.zhihu.com/p/371637064";
+const url = positionals[0];
+if (values.help || !url) {
+  console.log("Usage: npx tsx fetch.ts <article-url> [--mode gui|headless] [--out article.md] [--json article.json]");
+  process.exit(values.help ? 0 : 2);
+}
 const mode = (values.mode as string) ?? (process.platform === "win32" || process.env.DISPLAY ? "gui" : "headless");
 const outPath = values.out as string;
 const jsonPath = values.json as string | undefined;

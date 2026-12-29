@@ -1,24 +1,25 @@
 ---
 name: better-test
-description: 编写、补充或评审单元测试、集成测试和回归测试时，判断用例是否值得长期保留，选择能发现实际错误且经得起重构的输入和断言。
+description: Design or review regression, unit and integration tests (补测试, 评审用例). Choose inputs and assertions.
 metadata:
-  version: "0.1"
+  version: "0.2"
+  release-status: internal
 ---
 
-# 写能长期复用的测试
+# Design tests that survive refactoring
 
-遵守用户要求和仓库必跑检查。把本次验证和长期保留用例分开决定。
+Honor the user's requirements and mandatory repository checks. Decide separately what to verify now and which cases to retain.
 
-## 不写这条测试，什么错误会漏过？
+## What defect would escape without this case?
 
-- 先判断可能发生什么错误。能从差异直接确认行为不变时，不必为这次改动补测试。现有用例或静态检查能稳定发现同一错误时，复用已有检查。只需确认一次的行为，可用临时输入验证。
-- 优先保护真实缺陷、边界条件和容易漏改的跨模块约定。修缺陷时，若能低成本复现，先确认用例因该缺陷失败，再验证修复后通过。
-- 选择能触发错误的最小入口。计算规则可以直接测函数，数据库约束要经过数据库。优先扩充相邻用例，每组输入都应能发现不同的错误。
+- Identify a plausible failure. A behavior-preserving edit may need only diff review. Reuse a reliable existing test or static check. A temporary input is enough for a one-time verification.
+- Prioritize real defects, boundaries and cross-module contracts. For a cheap reproduction, check that it fails for the intended reason before the fix and passes afterwards.
+- Exercise the smallest entry point that exposes the defect. Test a calculation directly and a database constraint through the database. Prefer extending a nearby case. Each input should catch a different error.
 
-## 测试能发现行为错误，也能经得起内部重构吗？
+## Can this test detect a behavior change and survive an internal refactor?
 
-- 从需求、独立样例或外部规范确定期望值。核对调用方能观察的返回值、错误、持久化状态或外部请求。避免照抄实现公式、断言私有调用顺序或只验证模拟数据。
-- 验证订单去重时，分别检查同一订单投递两次、两笔不同订单各投递一次后的库存。前者应只扣一次，后者应扣两次。只测前者会漏掉误拦第二笔订单的错误。
-- 隔离用例数据。时间和随机输入影响结果时，控制时钟或种子。异步操作等待可观察的完成条件，避免固定等待和反复重试。
+- Derive expectations from requirements, independent examples or an external specification. Check observable results, errors, persisted state or requests. Avoid reproducing the implementation, checking private call order or testing mock data alone.
+- For order deduplication, deliver one order twice and two different orders once each. Inventory should decrease once and twice respectively. The first case alone misses a filter that rejects every second order.
+- Isolate data. Control the clock or random seed when relevant. Wait for observable completion of asynchronous actions.
 
-连续编辑后集中跑相关用例。相关代码、测试、输入、依赖和环境未变时，复用通过结果。合并旧用例前，确认保留的检查仍能发现原来的错误。验证目标达到且必跑项通过就停，简述结果和未覆盖的风险。
+Batch checks after related edits. Reuse passing results while the relevant code, tests, data, dependencies and environment are unchanged. Before combining cases, verify that the retained checks still catch the original defects. Stop once the goal and mandatory checks are met. Summarize results and residual risks.

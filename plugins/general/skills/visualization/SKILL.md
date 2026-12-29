@@ -1,16 +1,9 @@
 ---
 name: visualization
-description: >-
-  Render deterministic structural diagrams, 2D scientific and statistical plots,
-  3D spatial surfaces, meshes, and volumes, and interactive comparison matrices
-  with light and dark theme adaptation. Use whenever a task calls for system
-  architecture, sequence, state, ER, schedule, or grammar diagrams (32 Mermaid
-  and Pele diagram types), experimental curves with confidence intervals, KDE,
-  regression calibration, contours, or 2D vector fields, 3D surfaces,
-  isosurfaces, streamlines, or volumetric fields, or aligned multi-metric
-  tables and formula explorers.
+description: Personal diagrams (架构图, 流程图, 时序图), scientific plots (实验曲线), 3D and comparison matrices.
 metadata:
-  version: "0.1"
+  version: "0.2"
+  release-status: internal
 ---
 
 # Visualization
@@ -170,7 +163,7 @@ Choose the HTML wrapper according to the runtime environment.
 
 ### 3. Runtime Prerequisites
 
-1. **Node.js 20+ (Categories 1 & 2)**: Install globally once with `npm install -g pele @observablehq/plot linkedom`.
+1. **Node.js 20+ (Categories 1 & 2)**: Use the packages in the general plugin first. If missing, run `npm install --no-package-lock` in the directory two levels above the **real** skill folder (`plugins/general`). The renderers also accept existing global installations.
 2. **Python + `uv` (Category 3B)**: Verify on-demand VTK support with `uv run --with pyvista --with numpy python -c "import pyvista as pv; print(pv.__version__)"`.
 
 ---

@@ -1,15 +1,14 @@
 ---
 name: visualization-codex
-description: >-
-  Render structural diagrams with Pele and show them inline in Codex chat while
-  preserving Pele's layout and the visualization skill's theme. Use for in-chat
-  architecture, flow, sequence, state, and relationship diagrams, including
-  Pele extensions. Use wide mode when the user asks for more horizontal space.
+description: Use with visualization for inline Pele diagrams in Codex chat, including requests for wider layouts.
 metadata:
-  version: "0.1"
+  version: "0.2"
+  release-status: internal
 ---
 
 # Pele diagrams in Codex
+
+Use this guide for the Codex delivery step of [visualization](../visualization/SKILL.md). If selected first, consult that skill for the diagram workflow and use this guide only for inline delivery.
 
 1. Read the sibling [structural diagram guide](../visualization/references/01-structural-pele.md). Render the Mermaid source with `node "<SKILL_DIR>/../visualization/scripts/render-pele.mjs"`, where `<SKILL_DIR>` is this file's directory. Use the user's language for labels.
 2. Embed the generated SVG verbatim in a self-contained HTML fragment in the current chat's writable visualization directory. Keep the SVG `viewBox` and set `display: block; width: 100%; height: auto` on the SVG through scoped CSS. Use the structural guide's node colors and neutral edges. In its token mapping, use Codex's `--muted` for the alternate surface, `--border` for the border, `--destructive` for failure or blockers, and `--viz-series-*` for series. Put the escaped Mermaid source in a `<details open>` below the SVG. Let the fragment take its natural height. If scaling the horizontal graph makes labels hard to read on narrow screens, render a vertical layout of the same graph for narrow widths.

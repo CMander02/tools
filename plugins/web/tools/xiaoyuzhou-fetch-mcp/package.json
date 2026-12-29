@@ -16,6 +16,8 @@
     "build": "tsc",
     "dev": "tsc --watch",
     "start": "node dist/mcp.js",
+    "precli": "tsc",
+    "cli": "node dist/cli.js",
     "prepare": "npm run build"
   },
   "keywords": [

@@ -106,12 +106,6 @@ async function exportCookies() {
 
   const zhihuCookies = cookies.filter((c) => c.domain.includes("zhihu"));
   console.log(`Exported ${zhihuCookies.length} zhihu cookies to ${COOKIES_FILE}`);
-  for (const c of zhihuCookies.filter((c) => ["z_c0", "_zap", "BEC"].includes(c.name))) {
-    const exp = c.expires > 0
-      ? `expires ${new Date(c.expires * 1000).toISOString().slice(0, 10)}`
-      : "session";
-    console.log(`  ${c.name}: ...${c.value.slice(-12)}  (${exp})`);
-  }
 }
 
 async function refresh() {
@@ -140,7 +134,7 @@ async function refresh() {
   console.log(`Refreshed. ${zhihuCookies.length} zhihu cookies saved.`);
 }
 
-const COMMANDS: Record<string, () => Promise<void>> = {
+const COMMANDS: Record<string, () => Promise<void | boolean>> = {
   login,
   check,
   export: exportCookies,
@@ -148,9 +142,13 @@ const COMMANDS: Record<string, () => Promise<void>> = {
 };
 
 const cmd = process.argv[2] ?? "check";
-if (!COMMANDS[cmd]) {
+if (cmd === "--help" || cmd === "-h") {
+  console.log("Usage: npx tsx auth.ts login|check|refresh|export");
+  process.exit(0);
+}
+if (!Object.hasOwn(COMMANDS, cmd)) {
   console.error(`Unknown command: ${cmd}`);
   console.error(`Available: ${Object.keys(COMMANDS).join(", ")}`);
   process.exit(1);
 }
-COMMANDS[cmd]();
+if (await COMMANDS[cmd]() === false) process.exitCode = 1;

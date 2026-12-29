@@ -1,85 +1,19 @@
 ---
 name: roundtable
-description: Launch a multi-AI roundtable discussion between Claude, Codex, and Gemini. Use when the user wants multiple AI perspectives on a problem — bug analysis, code review, architecture decisions, or any task benefiting from collaborative AI discussion.
+description: Use for requested multi-model discussions (多模型圆桌, 让几个模型讨论). Skip ordinary code reviews.
 allowed-tools: Bash Read Write Grep Glob
 metadata:
-  version: "0.1"
+  version: "0.2"
+  release-status: internal
 ---
 
-# Roundtable Skill Guide
+# Multi-model discussion
 
-## Overview
+Use this workflow for a requested discussion among independent models. A normal review, debugging request or desire for a second opinion does not by itself authorize external model calls.
 
-This skill orchestrates a **roundtable discussion** between Claude Code, OpenAI Codex, and Google Gemini. The current Claude Code session acts as **moderator** — it does NOT participate in the discussion directly. Instead, it spawns separate AI processes, monitors for consensus, and presents the final results to the user.
+1. Identify the question, participating models, allowed context and requested number of rounds. Ask only for missing decisions that affect what can be shared. Keep the moderator separate from the participants.
+2. Check the requested local CLIs with `--help`. In the first round give each participant the same question and authorized evidence without showing the others' answers. For Codex or Gemini, use the sibling [Codex](../codex/SKILL.md) or [Gemini CLI](../gemini-cli/SKILL.md) guide. For Claude Code, use a non-interactive read-only review, for example `claude -p --permission-mode plan "<question>"` when supported.
+3. Compare claims against the evidence. If further rounds are requested, pass only the material disagreements and relevant evidence to each participant. Stop at agreement, the requested limit, or when another round cannot resolve the disagreement.
+4. Report each participant's conclusion, shared findings, disagreements, actual round count and a recommendation. Identify unavailable participants. Never simulate their answers.
 
-## When to Use
-
-- User asks for "multiple perspectives", "roundtable", "AI discussion", or "let them debate"
-- Bug analysis where cross-validation from multiple models reduces blind spots
-- Code review requiring diverse analysis approaches
-- Architecture decisions with non-obvious trade-offs
-
-## Running a Roundtable
-
-### Step 1: Confirm the question
-
-Ask the user what question or task to submit. If context files are needed (source code, logs, specs), confirm which files to include.
-
-### Step 2: Run submit.py
-
-```bash
-python scripts/submit.py "<question>" --context <file1> <file2> --config roundtable.toml
-```
-
-For background execution (non-blocking):
-```bash
-python scripts/submit.py "<question>" --context <file1> --no-block
-```
-
-The script will:
-1. **Round 1**: Run all participants in parallel (independent analysis)
-2. **Round 2+**: Run serially (Claude → Codex → Gemini), each seeing prior responses
-3. **Exit** when all participants emit `[<name>:CONSENSUS]` or `max_rounds` is reached
-4. Print round summaries as they complete
-
-### Step 3: Present results
-
-After completion, read the session summary:
-
-```bash
-python scripts/query.py --last
-```
-
-Summarize for the user:
-- What each AI concluded
-- Where they agreed/disagreed
-- How many rounds it took to reach consensus (or if forced exit)
-- The final recommended approach
-
-## Configuration
-
-Edit `roundtable.toml` to control:
-- `max_rounds` — maximum discussion rounds (default: 5)
-- `consensus_marker` — the marker string (default: "CONSENSUS")
-- `order` — serial discussion order for round 2+
-- `participants.*` — enable/disable participants, customize commands
-
-## Querying Past Sessions
-
-```bash
-# List all sessions
-python scripts/query.py --list
-
-# View most recent session
-python scripts/query.py --last
-
-# View specific session
-python scripts/query.py --session <session-id>
-```
-
-## Key Principles
-
-- **Moderator does NOT participate** — the current Claude Code process only orchestrates and summarizes
-- **All AI processes are isolated** — separate subprocesses, no shared context with this conversation
-- **Results are persistent** — stored in `.roundtable/<session-id>/` for later review
-- **Consensus is explicit** — each AI must deliberately emit its consensus marker
+If the user supplies an existing roundtable runner or session archive, follow its own submission and query commands. This plugin does not bundle a runner. Preserve transcripts only in a requested location.

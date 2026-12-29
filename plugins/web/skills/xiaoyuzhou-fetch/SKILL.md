@@ -1,24 +1,25 @@
 ---
 name: xiaoyuzhou-fetch
-description: |
-  Fetch podcast channel info and episode details from 小宇宙 (Xiaoyuzhou FM).
-  Trigger when:
-  (1) User provides a xiaoyuzhoufm.com URL (podcast or episode) and asks to fetch/save/export it
-  (2) User says "抓取小宇宙", "获取小宇宙播客信息", "保存小宇宙节目", "fetch xiaoyuzhou"
-  (3) User pastes a URL containing xiaoyuzhoufm.com/podcast/ or xiaoyuzhoufm.com/episode/
-  Output: Obsidian-flavored Markdown with frontmatter, all channel/episode fields, host info, episode list, and media URLs.
+description: Export 小宇宙 channels, episodes, hosts or show notes to Markdown or JSON from xiaoyuzhoufm.com.
 allowed-tools: Bash Write
 metadata:
-  version: "0.1"
+  version: "0.2"
+  release-status: internal
 ---
 
-# 小宇宙 (Xiaoyuzhou FM) Fetcher
+# Xiaoyuzhou FM Fetcher
 
-Fetch complete podcast channel or episode data from 小宇宙 and export as Obsidian Markdown.
+Export available podcast or episode data as Obsidian Markdown or JSON. Use `omni-fetch` for an audio file download.
 
 ## Tool Location
 
-Resolve `<WEB_TOOLS>` to the absolute path of `../../tools` from the directory containing this `SKILL.md`. Build the CLI once with `npm install` and `npm run build` in `<WEB_TOOLS>/xiaoyuzhou-fetch-mcp`.
+Resolve `<WEB_TOOLS>` from the **real** skill directory before going up two levels. Use the path of the folder containing this `SKILL.md` as `<SKILL_DIR>`. A Codex link can have a different parent from the checkout.
+
+```bash
+node -p "require('node:path').resolve(require('node:fs').realpathSync(process.argv[1]), '../../tools')" "<SKILL_DIR>"
+```
+
+Use the printed absolute path for `<WEB_TOOLS>`. Install dependencies with `npm install --no-package-lock` in `<WEB_TOOLS>/xiaoyuzhou-fetch-mcp` on first use. Run the commands below from any project. The CLI script builds the current TypeScript before execution. Pass an absolute output directory to keep notes out of the tool checkout.
 
 ```
 <WEB_TOOLS>/xiaoyuzhou-fetch-mcp/dist/cli.js
@@ -34,52 +35,52 @@ Resolve `<WEB_TOOLS>` to the absolute path of `../../tools` from the directory c
 ### Print Markdown to stdout
 
 ```bash
-node "<WEB_TOOLS>/xiaoyuzhou-fetch-mcp/dist/cli.js" "<url>"
+npm --silent --prefix "<WEB_TOOLS>/xiaoyuzhou-fetch-mcp" run cli -- "<url>"
 ```
 
 ### Save to a directory
 
 ```bash
-node "<WEB_TOOLS>/xiaoyuzhou-fetch-mcp/dist/cli.js" "<url>" --output <save-dir>
+npm --silent --prefix "<WEB_TOOLS>/xiaoyuzhou-fetch-mcp" run cli -- "<url>" --output "<absolute-save-directory>"
 ```
 
 ### Get raw JSON
 
 ```bash
-node "<WEB_TOOLS>/xiaoyuzhou-fetch-mcp/dist/cli.js" "<url>" --json
+npm --silent --prefix "<WEB_TOOLS>/xiaoyuzhou-fetch-mcp" run cli -- "<url>" --json
 ```
 
 ## Data Extracted
 
 ### Podcast (`/podcast/<pid>`)
 
-- **频道信息**: 标题, 作者, 简介, 描述, 订阅数, 节目总数, 付费类型, 同步模式
-- **封面图**: 高清封面 URL
-- **主持人 / 创作者**: UID, 昵称, 简介, 头像, IP归属, 主页链接
-- **联系方式**: 即刻/微信/其他平台账号
-- **最近节目列表**: 标题, 发布时间, 时长, 播放数, 评论数（最近15期）
+- **Channel information**: Title, author, summary, description, subscriber count, episode count, payment type, and sync mode.
+- **Cover image**: High-resolution cover URL.
+- **Hosts and creators**: UID, display name, bio, avatar, IP location, and profile URL.
+- **Contact information**: Jike, WeChat, and other platform accounts.
+- **Recent episodes**: Title, publication time, duration, play count, and comment count for the most recent 15 episodes.
 
 ### Episode (`/episode/<eid>`)
 
-- **节目信息**: 标题, 发布时间, 时长, 播放数, 收藏数, 评论数
-- **媒体文件**: 直链 URL, 类型 (audio/mp4), 大小, 时长
-- **完整简介**: 节目 description (含嘉宾介绍、时间戳、精彩内容等)
-- **Shownotes**: 若有则单独输出
-- **风险提示**: 如 AI生成声明
-- **转录状态**: 是否有 transcript
+- **Episode information**: Title, publication time, duration, play count, favorite count, and comment count.
+- **Media file**: Direct URL, type (`audio/mp4`), size, and duration.
+- **Full description**: Episode description, including guest bios, timestamps, and highlights.
+- **Show notes**: Include separately when available.
+- **Disclosures**: Include notices such as AI-generated content disclosures.
+- **Transcript availability**: Whether a transcript exists.
 
 ## Workflow
 
 ### 1. Parse user input
 
 Extract from the user's message:
-- **小宇宙 URL**: podcast or episode link
+- **Xiaoyuzhou FM URL**: podcast or episode link
 - **Save location** (optional): user-specified directory
 
 ### 2. Execute fetch
 
 ```bash
-node "<WEB_TOOLS>/xiaoyuzhou-fetch-mcp/dist/cli.js" "<url>" --output <dir>
+npm --silent --prefix "<WEB_TOOLS>/xiaoyuzhou-fetch-mcp" run cli -- "<url>" --output "<absolute-save-directory>"
 ```
 
 If no output dir is specified, capture stdout and show in chat.
@@ -105,7 +106,7 @@ If saved to file, tell the user the file path.
 User: "抓取这个小宇宙播客 https://www.xiaoyuzhoufm.com/podcast/670f3da40d2f24f28978736f"
 
 ```bash
-node "<WEB_TOOLS>/xiaoyuzhou-fetch-mcp/dist/cli.js" "https://www.xiaoyuzhoufm.com/podcast/670f3da40d2f24f28978736f" --output ./notes
+npm --silent --prefix "<WEB_TOOLS>/xiaoyuzhou-fetch-mcp" run cli -- "https://www.xiaoyuzhoufm.com/podcast/670f3da40d2f24f28978736f" --output "<absolute-save-directory>"
 ```
 
 ### Fetch a single episode
@@ -113,5 +114,5 @@ node "<WEB_TOOLS>/xiaoyuzhou-fetch-mcp/dist/cli.js" "https://www.xiaoyuzhoufm.co
 User: "获取这期节目的信息 https://www.xiaoyuzhoufm.com/episode/6a092b5b1b7bd50295493b6c"
 
 ```bash
-node "<WEB_TOOLS>/xiaoyuzhou-fetch-mcp/dist/cli.js" "https://www.xiaoyuzhoufm.com/episode/6a092b5b1b7bd50295493b6c"
+npm --silent --prefix "<WEB_TOOLS>/xiaoyuzhou-fetch-mcp" run cli -- "https://www.xiaoyuzhoufm.com/episode/6a092b5b1b7bd50295493b6c"
 ```

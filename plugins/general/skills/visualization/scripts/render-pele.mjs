@@ -1,44 +1,10 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { importLocalOrGlobal } from './load-package.mjs';
 
-function resolveGlobalNodeModules() {
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  return execFileSync(npmCmd, ['root', '-g'], { encoding: 'utf8' }).trim();
-}
-
-function resolvePackageEntry(pkgDir) {
-  const pkgJsonPath = join(pkgDir, 'package.json');
-  const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
-  const exp = pkg.exports;
-  let rel = null;
-  if (typeof exp === 'string') {
-    rel = exp;
-  } else if (exp && typeof exp === 'object') {
-    const dot = exp['.'] ?? exp;
-    if (typeof dot === 'string') {
-      rel = dot;
-    } else if (dot && typeof dot === 'object') {
-      rel = dot.import ?? dot.default ?? dot.node ?? null;
-    }
-  }
-  rel = rel ?? pkg.module ?? pkg.main ?? 'index.js';
-  return pathToFileURL(resolve(pkgDir, rel)).href;
-}
-
-export async function loadPele() {
-  try {
-    return await import('pele');
-  } catch {
-    const globalRoot = resolveGlobalNodeModules();
-    const peleDir = join(globalRoot, 'pele');
-    if (!existsSync(join(peleDir, 'package.json'))) {
-      throw new Error('Package "pele" was not found. Install it with: npm install -g pele');
-    }
-    return await import(resolvePackageEntry(peleDir));
-  }
+export function loadPele() {
+  return importLocalOrGlobal('pele');
 }
 
 function parseArgs(argv) {
@@ -99,7 +65,7 @@ async function main() {
   }
 }
 
-if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? '')).href) {
+if (existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((err) => {
     console.error(`[render-pele] ${err.message}`);
     process.exitCode = 1;

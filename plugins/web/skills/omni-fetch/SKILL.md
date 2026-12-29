@@ -1,129 +1,125 @@
 ---
 name: omni-fetch
-description: |
-  统一内容抓取工具，支持五个平台，自动识别 URL：
-  - 微信公众号  mp.weixin.qq.com/s/...
-  - 小宇宙播客  xiaoyuzhoufm.com/podcast/... 或 /episode/...
-  - B 站视频    bilibili.com/video/BV... 或直接输入 BVxxxxxx
-  - 小红书      xiaohongshu.com/...?xsec_token=... 或 xhslink.com/...
-  - 知乎专栏    zhuanlan.zhihu.com/p/...（Playwright，需先登录）
-
-  触发场景：
-  (1) 用户粘贴以上任意平台链接，要求抓取/保存/导出内容
-  (2) 用户说"帮我抓取这个"、"下载这个视频/音频/图片"、"保存这篇文章"
-  (3) 需要同时抓取多个平台内容时
-  (4) 用户明确说 omni-fetch 或"万能抓取"
-
-  优先级：若用户只需单一平台，可继续使用对应专属 skill；
-  若涉及多平台或用户直接扔链接，用此 skill。
-
+description: Export 微信公众号 (mp.weixin.qq.com), B站视频 (bilibili.com or BV), 小红书正文, 小宇宙音频 or mixed links (万能抓取).
 allowed-tools: Bash Write
 metadata:
-  version: "0.1"
+  version: "0.2"
+  release-status: internal
 ---
 
-# omni-fetch — 统一内容抓取
+# Omni Fetch
 
-自动识别平台，抓取文字内容（Obsidian Markdown 或 JSON），可选下载媒体文件。
+Use this entry point for WeChat articles, Bilibili videos, Xiaohongshu text, Xiaoyuzhou audio, or a mix of supported platforms. Run one URL at a time. For a single Xiaohongshu media download, Xiaoyuzhou show notes, or a Zhihu column with comments, prefer the matching specialist. Do not run both tools for the same result.
 
-## 工具位置
+For a bare public link, inspect the content first. Save files or download media only on request. Check that the title and body describe the requested item before reporting success. A challenge page or an empty body is not a successful extraction.
+
+## Tool location
 
 ```
 <WEB_TOOLS>/omni-fetch/
-├── fetch.ts        # 单文件，含全部平台逻辑
-└── package.json    # 依赖（tsx, typescript；playwright 可选）
+├── fetch.ts        # Fetcher for all supported platforms
+└── package.json    # Dependencies (tsx and typescript, with optional playwright)
 ```
 
-`<WEB_TOOLS>` 是相对于本 `SKILL.md` 所在目录的 `../../tools`。执行命令前将占位符替换为工具目录的绝对路径。
+Resolve `<WEB_TOOLS>` from the **real** skill directory before going up two levels. Use the path of the folder containing this `SKILL.md` as `<SKILL_DIR>`. A Codex link can have a different parent from the checkout.
 
-## 用法
+```bash
+node -p "require('node:path').resolve(require('node:fs').realpathSync(process.argv[1]), '../../tools')" "<SKILL_DIR>"
+```
+
+Use the printed absolute path for `<WEB_TOOLS>`. Resolve output paths from the user's project before changing directories. Pass absolute output paths to keep exports out of the tool checkout.
+
+## Usage
 
 ```bash
 cd "<WEB_TOOLS>/omni-fetch"
-npm install    # 首次使用
+npm install --no-package-lock    # First use
 
-# 抓取文字内容（Markdown 输出到 stdout）
+# Print content as Markdown to stdout
 npx tsx fetch.ts "<url>"
 
-# 保存 Markdown 到文件
+# Save Markdown to a file
 npx tsx fetch.ts "<url>" --out article.md
 
-# 输出 JSON
+# Output JSON
 npx tsx fetch.ts "<url>" --json
 
-# 下载媒体（图片/视频/音频），保存到 ./media/<标题>/
+# Download images, video, or audio to ./media/<title>/
 npx tsx fetch.ts "<url>" --media
 
-# 指定媒体目录
+# Set the media directory
 npx tsx fetch.ts "<url>" --media --media-dir ~/Downloads/xhs/
 
-# 指定视频画质（B站、小红书）
+# Select video quality for Bilibili
 npx tsx fetch.ts "<url>" --media --quality 720p
 
-# 知乎（Playwright，默认 gui 模式）
+# Run Zhihu in headless Playwright mode (the default is gui)
 npx tsx fetch.ts "https://zhuanlan.zhihu.com/p/xxx" --mode headless
 ```
 
-## 选项
+## Options
 
-| 选项 | 说明 |
-|------|------|
-| `--json` | 输出原始 JSON（默认 Obsidian Markdown） |
-| `--out <file>` | 保存到文件（默认 stdout） |
-| `--media` | 同时下载媒体文件 |
-| `--media-dir <dir>` | 媒体保存目录（默认 `./media/<标题>`） |
-| `--quality <画质>` | 视频画质：`360p`\|`480p`\|`720p`\|`1080p`（默认 `360p`） |
-| `--mode <模式>` | 知乎 Playwright 模式：`gui`\|`headless`（默认 `gui`） |
+| Option | Description |
+|--------|-------------|
+| `--json` | Output raw JSON. The default is Obsidian Markdown. |
+| `--out <file>` | Save to a file. The default is stdout. |
+| `--media` | Also download media files. |
+| `--media-dir <dir>` | Set the media directory. The default is `./media/<title>`. |
+| `--quality <quality>` | Select `360p`, `480p`, `720p`, or `1080p`. The default is `360p`. |
+| `--mode <mode>` | Select `gui` or `headless` for Zhihu Playwright. The default is `gui`. |
 
-## 平台说明
+## Platform notes
 
-### 微信公众号
-- 无需浏览器，服务端渲染直接解析
-- 提取：标题、作者、公众号、发布时间、正文、封面
+### WeChat Official Accounts
 
-### 小宇宙播客
-- 支持频道页（podcast）和单集页（episode）
-- 媒体：封面图 + 音频文件（.m4a）
+- Parse server-rendered pages without a browser.
+- Extract the title, author, account, publication time, body, and cover image.
 
-### B 站
-- 无需登录，最高 720P（qn=64）
-- 优先 DASH（配套音视频，ffmpeg 合并）；回退 FLV/MP4 单文件
-- 画质默认 360P；`--quality 720p` 可提升
+### Xiaoyuzhou FM
 
-### 小红书
-- 支持图文帖和视频帖
-- 支持 `/explore/`、`/discovery/item/` 路径
-- **xsec_token 有时效**，使用新鲜的分享链接（几小时内）
-- 图片转换为原图 URL（ci.xiaohongshu.com）
+- Supports podcast channels (`/podcast/`) and single episodes (`/episode/`).
+- Media includes cover images and `.m4a` audio files.
 
-### 知乎专栏
-- 依赖 Playwright + 已保存的登录 session
-- Session 目录：`<WEB_TOOLS>/zhihu-fetch/zhihu_profile/`
-- 首次使用在 `<WEB_TOOLS>/zhihu-fetch/` 下运行 `npm install`，再运行 `npx tsx auth.ts login`
+### Bilibili
 
-## 工作流程
+- Quality depends on the streams available to the current session. Report the actual quality.
+- Prefer DASH streams and merge separate audio and video with ffmpeg. Fall back to a single FLV or MP4 file.
+- The default quality is 360p. Use `--quality 720p` to request a higher quality.
 
-1. 从用户消息中提取 URL
-2. 自动识别平台
-3. 按需添加 `--media`、`--out`、`--quality` 等参数
-4. 执行命令，展示标题、平台、媒体数量
-5. 若保存到文件，告知路径
+### Xiaohongshu
 
-## 示例
+- Supports image and video posts at `/explore/` and `/discovery/item/`.
+- Use a fresh share link and preserve its query parameters.
+- Check the retrieved files before describing their format or quality.
+
+### Zhihu columns
+
+- Requires Playwright and a saved sign-in session.
+- The session directory is `<WEB_TOOLS>/zhihu-fetch/zhihu_profile/`.
+- For first use, run `npm install` and `npx tsx auth.ts login` in `<WEB_TOOLS>/zhihu-fetch/`.
+
+## Workflow
+
+1. Extract the URL or Bilibili BV ID from the user's message.
+2. Use the detected platform and add `--media`, `--out`, or `--quality` as needed.
+3. Run the command and report the title, platform, and media count.
+4. If you saved a file, give its path.
+
+## Examples
 
 ```bash
-# 微信文章保存为 Markdown
+# Save a WeChat article as Markdown
 npx tsx fetch.ts "https://mp.weixin.qq.com/s/Xvoh9hGnqe7rJ_ns5tRwBQ" --out ~/Notes/wechat.md
 
-# B站视频元数据 + 下载 480P
+# Fetch Bilibili metadata and download 480p video
 npx tsx fetch.ts "https://www.bilibili.com/video/BV1GJ411x7h7" --media --quality 480p
 
-# 小红书视频下载
+# Download a Xiaohongshu video
 npx tsx fetch.ts "https://www.xiaohongshu.com/discovery/item/xxx?xsec_token=xxx" --media
 
-# 小宇宙单集下载音频
+# Download audio from a Xiaoyuzhou FM episode
 npx tsx fetch.ts "https://www.xiaoyuzhoufm.com/episode/xxx" --media --out ep.md
 
-# 知乎文章导出 JSON
+# Export a Zhihu article as JSON
 npx tsx fetch.ts "https://zhuanlan.zhihu.com/p/xxx" --json --out article.json
 ```

@@ -1,54 +1,18 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, realpathSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { importLocalOrGlobal } from './load-package.mjs';
 
-function resolveGlobalNodeModules() {
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  return execFileSync(npmCmd, ['root', '-g'], { encoding: 'utf8' }).trim();
-}
-
-function resolvePackageEntry(pkgDir) {
-  const pkgJsonPath = join(pkgDir, 'package.json');
-  const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
-  const exp = pkg.exports;
-  let rel = null;
-  if (typeof exp === 'string') {
-    rel = exp;
-  } else if (exp && typeof exp === 'object') {
-    const dot = exp['.'] ?? exp;
-    if (typeof dot === 'string') {
-      rel = dot;
-    } else if (dot && typeof dot === 'object') {
-      rel = dot.import ?? dot.default ?? dot.node ?? null;
-    }
-  }
-  rel = rel ?? pkg.module ?? pkg.main ?? 'index.js';
-  return pathToFileURL(resolve(pkgDir, rel)).href;
-}
-
-async function importLocalOrGlobal(pkgName, globalRoot) {
-  try {
-    return await import(pkgName);
-  } catch {
-    const root = globalRoot ?? resolveGlobalNodeModules();
-    const pkgDir = join(root, ...pkgName.split('/'));
-    if (!existsSync(join(pkgDir, 'package.json'))) {
-      throw new Error(`Package "${pkgName}" was not found. Install it with: npm install -g @observablehq/plot linkedom`);
-    }
-    return await import(resolvePackageEntry(pkgDir));
-  }
+function serialize(node) {
+  // HTML serializers can omit the namespace required by a standalone SVG file.
+  if (node.localName === 'svg') node.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  return node.outerHTML;
 }
 
 export async function createPlotRunner() {
-  let globalRoot = null;
-  const getRoot = () => {
-    if (!globalRoot) globalRoot = resolveGlobalNodeModules();
-    return globalRoot;
-  };
-  const Plot = await importLocalOrGlobal('@observablehq/plot', getRoot());
-  const { parseHTML } = await importLocalOrGlobal('linkedom', getRoot());
+  const Plot = await importLocalOrGlobal('@observablehq/plot');
+  const { parseHTML } = await importLocalOrGlobal('linkedom');
   const { document } = parseHTML('<!DOCTYPE html><html><body></body></html>');
 
   function renderSvg(options) {
@@ -63,7 +27,7 @@ export async function createPlotRunner() {
       document,
       style: mergedStyle,
     });
-    return node.outerHTML;
+    return serialize(node);
   }
 
   return { Plot, document, renderSvg };
@@ -108,7 +72,7 @@ async function main() {
   const svg = typeof result === 'string'
     ? result
     : result && typeof result.outerHTML === 'string'
-      ? result.outerHTML
+      ? serialize(result)
       : renderSvg(result);
 
   if (opts.out) {
@@ -118,7 +82,7 @@ async function main() {
   }
 }
 
-if (import.meta.url === pathToFileURL(resolve(process.argv[1] ?? '')).href) {
+if (existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main().catch((err) => {
     console.error(`[render-plot] ${err.message}`);
     process.exitCode = 1;

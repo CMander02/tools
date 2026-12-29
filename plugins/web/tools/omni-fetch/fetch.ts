@@ -583,8 +583,25 @@ function extractPostId(url: string): { postId: string; xsecToken: string; canoni
   return { postId, xsecToken, canonicalUrl };
 }
 
+interface XhsNote {
+  type?: string;
+  title?: string;
+  desc?: string;
+  videoList?: unknown[];
+  video?: {
+    image?: { firstFrameUrl?: string };
+    media?: { stream?: Record<string, {
+      masterUrl: string; qualityType?: string; width?: number; height?: number;
+      size?: number; backupUrls?: string[];
+    }[]> };
+  };
+  imageList?: { urlDefault?: string; url?: string }[];
+  tagList?: { name?: string; id?: string }[];
+  interactInfo?: { likedCount?: string | number; collectCount?: string | number; commentCount?: string | number };
+}
+
 // 递归在整个 state 对象里找 noteId 匹配的 note（处理 noteDetailMap key 为 "undefined" 的情况）
-function findNoteDict(value: unknown, postId: string): Record<string, unknown> | null {
+function findNoteDict(value: unknown, postId: string): XhsNote | null {
   if (!value || typeof value !== 'object') return null;
   if (Array.isArray(value)) {
     for (const item of value) {
@@ -633,7 +650,7 @@ async function fetchXhs(url: string): Promise<FetchResult> {
   // 先尝试直接 key 查找，再回退到递归搜索（处理 key 为 "undefined" 的情况）
   const ndm = state?.note?.noteDetailMap ?? {};
   const wrapper = ndm[info.postId];
-  let note: Record<string, unknown> | null =
+  let note: XhsNote | null =
     (wrapper?.note ?? wrapper?.noteInfo ?? (wrapper && typeof wrapper === 'object' && 'type' in wrapper ? wrapper : null)) ?? null;
   if (!note) note = findNoteDict(state, info.postId);
   if (!note) throw new Error('Note data not found');
@@ -662,8 +679,10 @@ async function fetchXhs(url: string): Promise<FetchResult> {
     }
     if (videoAsset) media.push(videoAsset);
   } else {
-    (note.imageList ?? []).forEach((img: any, i: number) => {
-      const origUrl = xhsTransformOriginal(img.urlDefault || img.url);
+    (note.imageList ?? []).forEach((img, i) => {
+      const url = img.urlDefault || img.url;
+      if (!url) return;
+      const origUrl = xhsTransformOriginal(url);
       media.push({ url: origUrl, type: 'image', filename: `image_${i + 1}.jpg` });
     });
   }
@@ -677,7 +696,7 @@ async function fetchXhs(url: string): Promise<FetchResult> {
     title, isVideo,
     coverUrl,
     desc: note.desc ?? '',
-    tags: (note.tagList ?? []).map((t: any) => t.name ?? t.id),
+    tags: (note.tagList ?? []).map(t => t.name ?? t.id).filter(Boolean),
     likeCount: note.interactInfo?.likedCount ?? 0,
     collectCount: note.interactInfo?.collectCount ?? 0,
     commentCount: note.interactInfo?.commentCount ?? 0,
@@ -687,7 +706,7 @@ async function fetchXhs(url: string): Promise<FetchResult> {
 
   const body = [
     note.desc ? `${note.desc}\n` : '',
-    (note.tagList ?? []).length ? `\n**标签**: ${(note.tagList as any[]).map((t: any) => `#${t.name ?? t.id}`).join(' ')}\n` : '',
+    meta.tags.length ? `\n**标签**: ${meta.tags.map(tag => `#${tag}`).join(' ')}\n` : '',
     isVideo ? `\n**类型**: 视频\n` : `\n**图片数**: ${(note.imageList ?? []).length}\n`,
   ].filter(Boolean).join('');
 
@@ -1005,7 +1024,7 @@ omni-fetch — 统一内容抓取工具
 async function main() {
   const { flags, url } = parseArgs(process.argv);
 
-  if (!url || flags.help) { usage(); process.exit(url ? 0 : 1); }
+  if (!url || flags.help) { usage(); process.exit(flags.help ? 0 : 1); }
 
   const platform = detectPlatform(url);
   if (!platform) {

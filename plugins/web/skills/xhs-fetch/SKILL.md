@@ -1,17 +1,14 @@
 ---
 name: xhs-fetch
-description: |
-  Download original images or videos from Xiaohongshu (小红书) posts.
-  Trigger when: (1) User provides a Xiaohongshu link, short link, or share text and asks to download images/videos
-  (2) User says "download xhs", "save xhs images", "fetch xiaohongshu", "xhs download"
-  (3) User pastes a URL containing xiaohongshu.com or xhslink.com
+description: Download 小红书 images or video from a share, xhslink.com or xiaohongshu.com when requested.
 metadata:
-  version: "0.1"
+  version: "0.2"
+  release-status: internal
 ---
 
 # Xiaohongshu Image/Video Downloader
 
-Extract and download **uncompressed, watermark-free** original images or videos from Xiaohongshu (小红书) posts.
+Use this tool for requested media downloads. For text or metadata alone, use [omni-fetch](../omni-fetch/SKILL.md). A link on its own does not authorize saving media.
 
 ## Tool Location
 
@@ -26,14 +23,22 @@ Extract and download **uncompressed, watermark-free** original images or videos 
 └── tsconfig.json
 ```
 
-`<WEB_TOOLS>` 是相对于本 `SKILL.md` 所在目录的 `../../tools`。执行命令前将占位符替换为工具目录的绝对路径。
+Resolve `<WEB_TOOLS>` from the **real** skill directory before going up two levels. Use the path of the folder containing this `SKILL.md` as `<SKILL_DIR>`. A Codex link can have a different parent from the checkout.
+
+```bash
+node -p "require('node:path').resolve(require('node:fs').realpathSync(process.argv[1]), '../../tools')" "<SKILL_DIR>"
+```
+
+Use the printed absolute path for `<WEB_TOOLS>`.
 
 ## Setup (first time)
 
 ```bash
 cd "<WEB_TOOLS>/xhs-fetch-mcp"
-npm install && npm run build
+npm install --no-package-lock
 ```
+
+The CLI script builds the current TypeScript before execution. Resolve the output directory from the caller’s working directory before changing folders. Verify which files were saved. Individual image downloads can fail even when the command exits successfully.
 
 ## Supported Input Formats
 
@@ -46,7 +51,7 @@ npm install && npm run build
 ### Download an image post
 
 ```bash
-node "<WEB_TOOLS>/xhs-fetch-mcp/dist/cli.js" "<xhs link or share text>" --output <save directory>
+npm --silent --prefix "<WEB_TOOLS>/xhs-fetch-mcp" run cli -- "<xhs link or share text>" --output "<absolute-save-directory>"
 ```
 
 ### Download a video post
@@ -54,7 +59,7 @@ node "<WEB_TOOLS>/xhs-fetch-mcp/dist/cli.js" "<xhs link or share text>" --output
 Same command — the tool auto-detects the post type and downloads the video:
 
 ```bash
-node "<WEB_TOOLS>/xhs-fetch-mcp/dist/cli.js" "<video post link>" --output <save directory>
+npm --silent --prefix "<WEB_TOOLS>/xhs-fetch-mcp" run cli -- "<video post link>" --output "<absolute-save-directory>"
 ```
 
 ## Workflow
@@ -63,12 +68,12 @@ node "<WEB_TOOLS>/xhs-fetch-mcp/dist/cli.js" "<video post link>" --output <save 
 
 Extract from the user's message:
 - **Xiaohongshu link**: full URL, short link, or share text
-- **Save location**: user-specified directory, defaults to current directory
+- **Save location**: user-specified directory, defaults to the caller’s original working directory
 
 ### 2. Execute download
 
 ```bash
-node "<WEB_TOOLS>/xhs-fetch-mcp/dist/cli.js" "<link or share text from user>" --output <target directory>
+npm --silent --prefix "<WEB_TOOLS>/xhs-fetch-mcp" run cli -- "<link or share text from user>" --output "<absolute-save-directory>"
 ```
 
 ### 3. Report results
@@ -83,12 +88,12 @@ Tell the user:
 ### Image posts
 - Filenames: `image_1.webp`, `image_2.webp`, ...
 - Format: original format (typically webp, may be jpg/png)
-- Quality: original — no compression, no watermark
+- Quality: report only what the downloaded files confirm
 
 ### Video posts
 - Filename: `video.mp4`
 - Codec: H.264 (or H.265 if available)
-- Quality: highest available server-side quality
+- Quality: report the selected stream
 
 ## Notes
 
@@ -105,7 +110,7 @@ User: "Download this 12 【Post Title - Author | 小红书】 https://www.xiaoho
 
 Execute:
 ```bash
-node "<WEB_TOOLS>/xhs-fetch-mcp/dist/cli.js" "12 【Post Title - Author | 小红书】 https://www.xiaohongshu.com/discovery/item/abc123def456?xsec_token=TOKEN..." --output ./downloads
+npm --silent --prefix "<WEB_TOOLS>/xhs-fetch-mcp" run cli -- "12 【Post Title - Author | 小红书】 https://www.xiaohongshu.com/discovery/item/abc123def456?xsec_token=TOKEN..." --output "<absolute-save-directory>"
 ```
 
 ### User provides a short link
@@ -114,5 +119,5 @@ User: "Download https://xhslink.com/a1B2cD"
 
 Execute:
 ```bash
-node "<WEB_TOOLS>/xhs-fetch-mcp/dist/cli.js" "https://xhslink.com/a1B2cD" --output ./downloads
+npm --silent --prefix "<WEB_TOOLS>/xhs-fetch-mcp" run cli -- "https://xhslink.com/a1B2cD" --output "<absolute-save-directory>"
 ```

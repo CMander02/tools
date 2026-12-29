@@ -1,0 +1,9 @@
+{
+  "name": "cmander-visualization",
+  "private": true,
+  "dependencies": {
+    "@observablehq/plot": "^0.6.19",
+    "linkedom": "^0.18.15",
+    "pele": "^1.13.0"
+  }
+}

@@ -1,26 +1,27 @@
 ---
 name: test-budget
-description: 改代码、修缺陷或重构时，决定哪些检查可以省、哪些需要跑、何时停止。也用于清理重复用例、缩短测试耗时和排查偶发失败。
+description: Choose which tests to run (测试范围), investigate flaky or slow suites, or prune redundant tests.
 metadata:
-  version: "0.1"
+  version: "0.2"
+  release-status: internal
 ---
 
-# 按改动选择测试
+# Select checks for a change
 
-遵守用户要求和仓库必跑检查。其余检查按下面两问取舍，无需逐项汇报。
+Follow user requirements and mandatory repository checks. Use these questions to select the remaining checks.
 
-## 再跑一个检查，能消除什么疑问？
+## What uncertainty would another check resolve?
 
-- 从差异就能确认行为不变，例如普通注释纠错，读完即可停。按出错后果判断风险。即使只改一行删除条件，也要在隔离数据上核对哪些记录被删、哪些保留。
-- 行为可能改变时，先想清楚调用方会看到什么错误，再选能发现它的最小一组现有用例。没有合适用例时，可用临时输入核对结果。共享接口有变动时，检查受影响的调用方。
-- 连续编辑后合并验证。相关源码、测试、输入、依赖和环境未变时，复用通过结果。失败先看首个相关错误，只重跑能排查原因或验证修复的部分。疑问已解决且必跑项通过就停。
+- Review the diff for changes that clearly preserve behavior, such as a spelling correction in a comment. Consider the consequences of an error. Even a one-line change to a deletion condition warrants checking both deleted and retained rows with isolated data.
+- For a behavior change, identify the failure a caller would observe. Pick the smallest existing set of tests that can catch it. Use temporary inputs if needed. Check affected callers of a changed shared interface.
+- Batch checks after related edits. Reuse passing results while relevant source, tests, inputs, dependencies and environment are unchanged. Diagnose the first relevant failure. Rerun what can explain it or verify the fix. Stop when the uncertainty is resolved and required checks pass.
 
-## 不留这条用例，今后哪种错误会漏过？
+## What future defect would escape without a permanent test?
 
-- 说不出具体错误，或现有用例、编译器、类型检查、静态分析已能稳定发现同一错误，就不重复写。一次性验证无需入库。
-- 优先在相邻测试中补充真实缺陷、边界条件或跨模块约定。能低成本复现时，确认修复前因该缺陷失败、修复后通过。根据需求核对外部结果，让内部重构不影响断言。
-- 合并重复用例前，先指出哪条保留用例仍能发现原来的错误。覆盖同一行、长期没失败或运行慢，都不足以证明重复。
+- Skip a new test if no specific defect is at stake or a reliable test, compiler, type checker or static analysis already catches it. One-time probes can stay temporary.
+- Prefer extending nearby cases for defects, boundary conditions and cross-module contracts. When practical, reproduce the defect before the fix and verify the corrected behavior afterwards. Test observable outcomes to allow refactoring.
+- Before merging cases, identify the retained check that still catches the original failure. Shared line coverage, few failures or slow execution alone do not prove duplication.
 
-仅在清理旧用例、测试过慢或偶发失败时，按问题查阅[测试维护规则](references/maintenance.md)。按项目要求和实测耗时安排检查，不为提速跳过必跑项或放宽断言。
+For suite cleanup, slow tests or intermittent failures, consult the [maintenance guide](references/maintenance.md). Use measured costs and project requirements. Keep required checks and assertions intact.
 
-交付时简述实际检查和结果，不粘贴完整日志。没跑就说依据，关键风险未验证就指出。
+Summarize the checks performed and their results. Identify material gaps and explain any decision to skip verification.
